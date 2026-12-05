@@ -1,0 +1,29 @@
+name = "tasklog"
+main = "src/index.js"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "tasklog-db"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+migrations_dir = "migrations"
+
+[[r2_buckets]]
+binding = "STORAGE"
+bucket_name = "tasklog-storage"
+
+[vars]
+SPACE_NAME = "Tasklog Space"
+APP_URL = "http://localhost:8787"
+ALLOW_SIGNUP = "true"
+
+# Secrets (set with `wrangler secret put <NAME>`):
+# SESSION_SECRET       - Random 32+ char string for HMAC session signing
+# GITHUB_TOKEN         - Optional default GitHub Personal Access Token
+# GITHUB_WEBHOOK_SECRET - Optional default GitHub Webhook secret

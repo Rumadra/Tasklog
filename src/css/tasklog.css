@@ -1392,11 +1392,17 @@ textarea.form-control {
   display: block;
   margin-top: 1px;
 }
+/* The links take the key's line on hover, so the row keeps its height and the list below does not jump. */
 .project-row-links {
   display: none;
   gap: 10px;
-  margin-top: 4px;
-  flex-wrap: wrap;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.project-list-row:hover .project-row-key,
+.project-list-row:focus-within .project-row-key {
+  display: none;
 }
 .project-list-row:hover .project-row-links,
 .project-list-row:focus-within .project-row-links {

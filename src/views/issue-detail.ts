@@ -16,29 +16,14 @@ import {
   isOverdue,
   flameIconHtml,
   canManageProject,
+  bindStarButtons,
+  optionsHtml,
+  toggleAnchoredMenu,
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderMarkdown } from '../markdown.ts';
-import { bindStarButtons } from './dashboard.ts';
+import { bindMarkdownToolbar, bindNotifyChips, renderMarkdown, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
 import { customFieldDetailRowsHtml } from './custom-fields.ts';
-import { renderMarkdownToolbarHtml, bindMarkdownToolbar, renderNotifyChipsHtml, bindNotifyChips } from './issue-form.ts';
 
-/**
- * Toggles the menu under the clicked button: removes the open one and returns null,
- * or returns a new, empty menu for the caller to fill and append to `parent`.
- */
-function toggleDropdown(e: MouseEvent): { parent: HTMLElement; menu: HTMLElement } | null {
-  e.stopPropagation();
-  const parent = (e.currentTarget as HTMLElement).parentElement!;
-  const open = parent.querySelector('.dropdown-menu');
-  if (open) {
-    open.remove();
-    return null;
-  }
-  const menu = document.createElement('div');
-  menu.className = 'dropdown-menu align-right';
-  return { parent, menu };
-}
 export async function renderIssueDetail(container: HTMLElement, issueKey: string) {
   let commentFilter = 'all'; // all | comments_only
   let commentAsc = true;
@@ -50,6 +35,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
   function cleanupScroll() {
     if (scrollHandler) {
       window.removeEventListener('scroll', scrollHandler);
+      window.removeEventListener('tasklog:navigate', cleanupScroll);
+      window.removeEventListener('popstate', cleanupScroll);
       scrollHandler = null;
     }
   }
@@ -81,7 +68,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 <td style="width:118px;"><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="font-weight:700;">${esc(c.issue_key)}</a></td>
                 <td><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="color:#222;">${esc(c.summary)}</a></td>
                 <td style="width:120px;">${c.assignee_name ? `<div class="flex items-center gap-1">${avatarHtml(c.assignee_name, c.assignee_color, 'avatar-sm')} <span class="text-xs">${esc(c.assignee_name)}</span></div>` : ''}</td>
-                <td style="width:94px;text-align:center;"><span class="pill pill-status" style="min-width:74px;background:${esc(c.status_color || '#ed8077')}">${esc(c.status_name || '未対応')}</span></td>
+                <td style="width:94px;text-align:center;"><span class="pill pill-status" style="min-width:74px;background:${safeColor(c.status_color, '#ed8077')}">${esc(c.status_name || '未対応')}</span></td>
               </tr>
             `
               )
@@ -145,7 +132,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="color:#222;">${esc(r.summary)}</a>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="pill pill-status" style="min-width:74px;background:${esc(r.status_color || '#ed8077')}">${esc(r.status_name || '')}</span>
+                  <span class="pill pill-status" style="min-width:74px;background:${safeColor(r.status_color, '#ed8077')}">${esc(r.status_name || '')}</span>
                   <button type="button" class="btn btn-xs" data-del-rel="${r.relation_id}">解除</button>
                 </div>
               </div>
@@ -242,7 +229,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           <div class="flex items-center gap-3" style="position:relative;">
             <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateShort(i.start_date) || '-')}</strong></span>
             <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateShort(i.due_date) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
-            <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;background:${esc(i.status_color || '#ed8077')}" title="クリックして状態を変更">
+            <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;background:${safeColor(i.status_color, '#ed8077')}" title="クリックして状態を変更">
               ${esc(i.status_name || '未対応')}
             </button>
           </div>
@@ -287,34 +274,30 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           <div class="md-body" style="min-height:44px;">${renderMarkdown(i.description || '（詳細はまだ入力されていません）')}</div>
 
           <div class="issue-meta-table" id="issue-meta-body" style="${metaCollapsed ? 'display:none;' : ''}">
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">優先度</span>
-              <span class="issue-meta-val">${priorityIconHtml(i.priority_id)} <span style="padding:1px 6px;background:#edf4f0;color:#00836b;border-radius:3px;font-size:11px;font-weight:600;">${priorityLabel(i.priority_id)}</span></span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">担当者</span>
-              <span class="issue-meta-val">${i.assignee_name ? `${avatarHtml(i.assignee_name, i.assignee_color, 'avatar-sm')} <span>${esc(i.assignee_name)}</span>` : '<span class="text-muted">未設定</span>'}</span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">カテゴリー</span>
-              <span class="issue-meta-val">${esc(i.category_name || '')}</span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">マイルストーン</span>
-              <span class="issue-meta-val">${esc(i.milestone_name || '')}</span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">予定時間</span>
-              <span class="issue-meta-val">${i.estimated_hours != null ? `${i.estimated_hours} h` : ''}</span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">実績時間</span>
-              <span class="issue-meta-val">${i.actual_hours != null ? `${i.actual_hours} h` : ''}</span>
-            </div>
-            <div class="issue-meta-row">
-              <span class="issue-meta-label">完了理由</span>
-              <span class="issue-meta-val">${i.resolution_id != null ? esc(state.resolutions.find((r) => r.id === i.resolution_id)?.name || '') : ''}</span>
-            </div>
+            ${(
+              [
+                [
+                  '優先度',
+                  `${priorityIconHtml(i.priority_id)} <span style="padding:1px 6px;background:#edf4f0;color:#00836b;border-radius:3px;font-size:11px;font-weight:600;">${priorityLabel(i.priority_id)}</span>`,
+                ],
+                [
+                  '担当者',
+                  i.assignee_name
+                    ? `${avatarHtml(i.assignee_name, i.assignee_color, 'avatar-sm')} <span>${esc(i.assignee_name)}</span>`
+                    : '<span class="text-muted">未設定</span>',
+                ],
+                ['カテゴリー', esc(i.category_name || '')],
+                ['マイルストーン', esc(i.milestone_name || '')],
+                ['予定時間', i.estimated_hours != null ? `${i.estimated_hours} h` : ''],
+                ['実績時間', i.actual_hours != null ? `${i.actual_hours} h` : ''],
+                ['完了理由', i.resolution_id != null ? esc(state.resolutions.find((r) => r.id === i.resolution_id)?.name || '') : ''],
+              ] as [string, string][]
+            )
+              .map(
+                ([lbl, val]) =>
+                  `<div class="issue-meta-row"><span class="issue-meta-label">${lbl}</span><span class="issue-meta-val">${val}</span></div>`
+              )
+              .join('')}
             ${customFieldDetailRowsHtml(meta?.customFields || [], i.custom_fields || {})}
             <div class="issue-meta-row">
               <span class="issue-meta-label">添付ファイル (${data.attachments.length})</span>
@@ -394,14 +377,14 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">状態</label>
                   <select class="form-control" name="status_id" style="height:30px;font-size:12px;">
-                    ${(meta?.statuses || []).map((s: ApiData) => `<option value="${s.id}" ${s.id === i.status_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+                    ${optionsHtml(meta?.statuses || [], i.status_id)}
                   </select>
                 </div>
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">担当者</label>
                   <select class="form-control" name="assignee_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${(meta?.members || []).map((m: ApiData) => `<option value="${m.id}" ${m.id === i.assignee_id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                    ${optionsHtml(meta?.members || [], i.assignee_id)}
                   </select>
                 </div>
               </div>
@@ -410,14 +393,14 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                   <label class="form-label" style="margin-bottom:2px;">完了理由</label>
                   <select class="form-control" name="resolution_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${state.resolutions.map((r) => `<option value="${r.id}" ${i.resolution_id === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
+                    ${optionsHtml(state.resolutions, i.resolution_id)}
                   </select>
                 </div>
                 <div style="flex:1;">
                   <label class="form-label" style="margin-bottom:2px;">マイルストーン</label>
                   <select class="form-control" name="milestone_id" style="height:30px;font-size:12px;">
                     <option value="">未設定</option>
-                    ${(meta?.milestones || []).map((m: ApiData) => `<option value="${m.id}" ${m.id === i.milestone_id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                    ${optionsHtml(meta?.milestones || [], i.milestone_id)}
                   </select>
                 </div>
               </div>
@@ -469,6 +452,8 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       }
     };
     window.addEventListener('scroll', scrollHandler, { passive: true });
+    window.addEventListener('tasklog:navigate', cleanupScroll, { once: true });
+    window.addEventListener('popstate', cleanupScroll, { once: true });
 
     // Bind Markdown toolbar + @mention autocomplete + image paste/D&D + notify chips inside dock
     const cmNotifyIds = new Set<number>();
@@ -519,12 +504,9 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
 
     // Inline status quick change dropdown
     container.querySelector<HTMLElement>('#inline-status-btn')!.onclick = (e: MouseEvent) => {
-      const dropdown = toggleDropdown(e);
-      if (!dropdown) return;
-      const { parent, menu } = dropdown;
-      menu.style.minWidth = '165px';
-      menu.innerHTML = `
-        <div class="dropdown-header"><span>状態を変更</span></div>
+      const menu = toggleAnchoredMenu(
+        e,
+        `<div class="dropdown-header"><span>状態を変更</span></div>
         ${(meta?.statuses || [])
           .map(
             (s: ApiData) => `<div class="dropdown-item" data-set-st="${s.id}">
@@ -532,9 +514,10 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               <span>${esc(s.name)}</span>
             </div>`
           )
-          .join('')}
-      `;
-      parent.appendChild(menu);
+          .join('')}`,
+        '165px'
+      );
+      if (!menu) return;
       menu.querySelectorAll<HTMLElement>('[data-set-st]').forEach((el) => {
         el.onclick = async () => {
           menu.remove();
@@ -550,18 +533,16 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
 
     // More menu (Delete, Add Relation, Print)
     container.querySelector<HTMLElement>('#issue-more-btn')!.onclick = (e: MouseEvent) => {
-      const dropdown = toggleDropdown(e);
-      if (!dropdown) return;
-      const { parent, menu } = dropdown;
-      menu.style.minWidth = '195px';
-      menu.innerHTML = `
-        <div class="dropdown-item" id="im-add-rel"><span class="dd-icon">${ICONS.link}</span>関連課題を追加</div>
+      const menu = toggleAnchoredMenu(
+        e,
+        `<div class="dropdown-item" id="im-add-rel"><span class="dd-icon">${ICONS.link}</span>関連課題を追加</div>
         ${state.projectMeta?.project.subtasking_enabled ? `<a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="dropdown-item"><span class="dd-icon">${ICONS.plusCircle}</span>子課題を追加</a>` : ''}
         <div class="dropdown-item" id="im-print"><span class="dd-icon">${ICONS.printer}</span>印刷</div>
         <div class="dropdown-divider"></div>
-        <div class="dropdown-item" id="im-delete" style="color:#d9383a;"><span class="dd-icon">${ICONS.trash}</span>この課題を削除</div>
-      `;
-      parent.appendChild(menu);
+        <div class="dropdown-item" id="im-delete" style="color:#d9383a;"><span class="dd-icon">${ICONS.trash}</span>この課題を削除</div>`,
+        '195px'
+      );
+      if (!menu) return;
       menu.querySelector<HTMLElement>('#im-add-rel')!.onclick = async () => {
         menu.remove();
         const key = prompt(`関連付ける課題キー（例: ${i.project_key}-1）`);

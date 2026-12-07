@@ -32,7 +32,9 @@ export const GET = defineHandler(async (c) => {
     env.DB.prepare('SELECT * FROM issue_types WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare('SELECT * FROM statuses WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
     env.DB.prepare('SELECT * FROM categories WHERE project_id = ? ORDER BY name ASC').bind(project.id),
-    env.DB.prepare('SELECT * FROM milestones WHERE project_id = ? ORDER BY display_order ASC, release_due_date ASC, id ASC').bind(project.id),
+    env.DB.prepare('SELECT * FROM milestones WHERE project_id = ? ORDER BY display_order ASC, release_due_date ASC, id ASC').bind(
+      project.id
+    ),
     env.DB.prepare(
       `SELECT u.id, u.user_id, u.name, u.email, u.avatar_color, u.avatar_url, CASE WHEN u.role = 'guest' THEN 'member' ELSE pm.role END AS role, pm.pinned
          FROM project_members pm JOIN users u ON u.id = pm.user_id
@@ -87,15 +89,18 @@ export const PATCH = defineHandler(async (c) => {
       vals.push(body[col] ? 1 : 0);
     }
   }
+  let updated: ProjectRow | null;
   if (fields.length > 0) {
     fields.push('updated_at = ?');
-    vals.push(nowSql());
-    vals.push(project.id);
-    await env.DB.prepare(`UPDATE projects SET ${fields.join(', ')} WHERE id = ?`)
-      .bind(...vals)
-      .run();
+    vals.push(nowSql(), project.id);
+    const [, selRes] = await env.DB.batch([
+      env.DB.prepare(`UPDATE projects SET ${fields.join(', ')} WHERE id = ?`).bind(...vals),
+      env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id),
+    ]);
+    updated = (selRes.results[0] as ProjectRow | undefined) ?? null;
+  } else {
+    updated = project;
   }
-  const updated = await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id).first<ProjectRow>();
   return json({ project: updated });
 });
 

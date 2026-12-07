@@ -1,5 +1,5 @@
 import { aiAvailable } from './ai.ts';
-import { accountPolicyFromOrg, mfaSetupRequired } from './auth.ts';
+import { accountPolicyFromOrg } from './auth.ts';
 import type { ApiContext } from './context.ts';
 import { PRIORITIES, RESOLUTIONS } from './db.ts';
 import { resolveMailTransport } from './email.ts';
@@ -25,7 +25,11 @@ export async function deleteUserRow(db: D1Database, userId: number): Promise<voi
   await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
 }
 
-export async function bootstrapResponse({ env, user, request }: Pick<ApiContext, 'env' | 'user' | 'request'>): Promise<Response> {
+export async function bootstrapResponse({
+  env,
+  user,
+  mfaSetupRequired,
+}: Pick<ApiContext, 'env' | 'user' | 'mfaSetupRequired'>): Promise<Response> {
   const stmts: D1PreparedStatement[] = [
     env.DB.prepare('SELECT id, space_name, theme, allow_signup FROM space_settings WHERE id = 1'),
     env.DB.prepare('SELECT 1 as has_user FROM users LIMIT 1'),
@@ -46,10 +50,7 @@ export async function bootstrapResponse({ env, user, request }: Pick<ApiContext,
   const org = (batchRes[2].results[0] as OrgSettingsRow | undefined) ?? null;
   const sso = ssoReady(org) ? org : null;
   const policy = accountPolicyFromOrg(org);
-  const [mail, mustSetUpMfa] = await Promise.all([
-    resolveMailTransport(env, org),
-    user ? mfaSetupRequired(request, env.DB, user.id) : false,
-  ]);
+  const mail = await resolveMailTransport(env, org);
   let unreadNotifications = 0;
   let pendingUsers = 0;
   let fullUser: (AuthUser & { email_notifications?: number }) | null = user;
@@ -73,7 +74,7 @@ export async function bootstrapResponse({ env, user, request }: Pick<ApiContext,
     unreadNotifications,
     pendingUsers,
     /** The organization requires two-step verification and this session has not set it up: the app shows enrolment only. */
-    mfaSetupRequired: mustSetUpMfa,
+    mfaSetupRequired,
     passwordMinLength: policy.passwordMinLength,
     /** Only admins may sign in with a password; everyone else signs in through SSO. */
     ssoEnforced: policy.ssoEnforced,

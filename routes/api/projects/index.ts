@@ -3,6 +3,7 @@ import { requireAuth, requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { initProjectDefaults } from '#server/db.ts';
 import { json, error, isValidHexColor, parseBody, sanitizeProjectKey } from '#server/http.ts';
+import { isThemeId } from '#server/themes.ts';
 import type { ProjectRow, UserRole } from '#server/types.ts';
 
 type ProjectListItem = ProjectRow & { pinned: number | null; my_role: UserRole; open_issues: number; total_issues: number };
@@ -66,11 +67,13 @@ export const POST = defineHandler(async (c) => {
   if (exists) return error(`プロジェクトキー ${projectKey} は既に使用されています`, 409);
 
   const colors = ['#4CAF93', '#4488C5', '#FF9200', '#7EA800', '#E86C9A', '#6B84B3', '#9C6ADE'];
-  const iconColor = body.icon_color === undefined || body.icon_color === '' ? colors[Math.floor(Math.random() * colors.length)] : String(body.icon_color).trim();
+  const iconColor =
+    body.icon_color === undefined || body.icon_color === ''
+      ? colors[Math.floor(Math.random() * colors.length)]
+      : String(body.icon_color).trim();
   if (!isValidHexColor(iconColor)) return error('アイコン色は #RRGGBB 形式で指定してください', 400);
 
-  const validThemes = ['fresh-green', 'classic', 'charcoal', 'rose', 'navy', 'sky', 'forest', 'lavender', 'warm-orange'];
-  const theme = validThemes.includes(body.theme) ? body.theme : 'fresh-green';
+  const theme = isThemeId(body.theme) ? body.theme : 'fresh-green';
 
   const res = await env.DB.prepare(
     `INSERT INTO projects (project_key, name, description, icon_color, theme, chart_enabled, subtasking_enabled, wiki_enabled, files_enabled, git_enabled, created_by)

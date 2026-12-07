@@ -256,7 +256,10 @@ async function triggerJsonDownload(bundle: unknown, filename: string): Promise<v
 async function pushToTasklog(tasklogUrl: string, tasklogApiKey: string, bundle: unknown): Promise<ApiJson> {
   const cleanUrl = tasklogUrl.replace(/\/+$/, '');
   const parsed = new URL(cleanUrl);
-  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+  if (
+    parsed.protocol !== 'https:' &&
+    !(parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))
+  ) {
     throw new Error('Tasklog URL は https://（または localhost）を指定してください');
   }
   const res = await fetch(`${cleanUrl}/api/migration/json/import`, {

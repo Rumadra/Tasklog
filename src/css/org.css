@@ -1,29 +1,104 @@
-/* The AI entry points are shown only while AI answers; app.ts sets data-ai from /api/bootstrap. */
-body[data-ai='off'] :is(.ai-pill, #nav-ai-btn, #sidebar-ai-btn, .ai-suggest-box) {
-  display: none !important;
+/* Organization Settings & Toggle Switches */
+.org-layout {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
 }
-
-.team-member-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px 8px;
-  border: 1px solid #e5e5e5;
-  border-radius: 12px;
-  background: #f7f7f7;
+@media (max-width: 860px) {
+  .org-layout {
+    grid-template-columns: 1fr;
+  }
+}
+.org-sidebar {
+  padding: 10px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.org-sidebar-title {
+  padding: 6px 12px 10px;
   font-size: 12px;
+  font-weight: 700;
+  color: #666;
+  border-bottom: 1px solid #ececec;
+  margin-bottom: 6px;
 }
-
-.team-member-chip button {
+.org-nav-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 9px 12px;
   border: none;
-  background: none;
-  color: #999;
-  cursor: pointer;
+  border-radius: 4px;
+  background: transparent;
+  color: #333;
   font-size: 13px;
-  line-height: 1;
-  padding: 0 2px;
+  cursor: pointer;
 }
-
-.team-member-chip button:hover {
-  color: #d9534f;
+.org-nav-item:hover {
+  background: #edf4f0;
+  color: #00836b;
+}
+.org-nav-item.active {
+  background: #e6f4ee;
+  color: #00836b;
+  font-weight: 700;
+}
+.org-main {
+  min-width: 0;
+}
+.org-section-title {
+  margin: 0 0 14px;
+  font-size: 17px;
+  font-weight: 700;
+  color: var(--text-heading);
+}
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid #efefef;
+}
+.toggle-row:last-child {
+  border-bottom: none;
+}
+.toggle-switch {
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  flex-shrink: 0;
+}
+.toggle-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+.toggle-slider {
+  position: absolute;
+  cursor: pointer;
+  inset: 0;
+  background: #cccccc;
+  border-radius: 22px;
+  transition: background 0.16s;
+}
+.toggle-slider::before {
+  content: '';
+  position: absolute;
+  height: 16px;
+  width: 16px;
+  left: 3px;
+  bottom: 3px;
+  background: #ffffff;
+  border-radius: 50%;
+  transition: transform 0.16s;
+}
+.toggle-switch input:checked + .toggle-slider {
+  background: #4caf93;
+}
+.toggle-switch input:checked + .toggle-slider::before {
+  transform: translateX(18px);
 }

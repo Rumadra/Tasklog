@@ -17,21 +17,18 @@ const RETURNS_ROWS = /^\s*(SELECT|WITH|PRAGMA|EXPLAIN)\b|\bRETURNING\b/i;
  * (`prepare().bind().first()/all()/run()` and `batch()`), so seeding and tests can run that code in plain Node.
  */
 export function sqliteAsD1(sqlite: SqliteHandle): D1Database {
+  const cloneRows = (rows: unknown[]) => (rows as Record<string, unknown>[]).map((r) => ({ ...r }));
+  const metaOf = (info: { changes: number | bigint; lastInsertRowid: number | bigint }) => ({
+    changes: Number(info.changes || 0),
+    last_row_id: Number(info.lastInsertRowid || 0),
+  });
+
   function runSync(sql: string, boundParams: unknown[]) {
     const stmt = sqlite.prepare(sql);
     if (RETURNS_ROWS.test(sql)) {
-      const results = (stmt.all(...boundParams) as Record<string, unknown>[]).map((r) => ({ ...r }));
-      return { results, success: true, meta: { changes: 0, last_row_id: 0 } };
+      return { results: cloneRows(stmt.all(...boundParams)), success: true, meta: { changes: 0, last_row_id: 0 } };
     }
-    const info = stmt.run(...boundParams);
-    return {
-      results: [],
-      success: true,
-      meta: {
-        changes: Number(info.changes || 0),
-        last_row_id: Number(info.lastInsertRowid || 0),
-      },
-    };
+    return { results: [], success: true, meta: metaOf(stmt.run(...boundParams)) };
   }
 
   function wrapStatement(sql: string, boundParams: unknown[] = []) {
@@ -51,18 +48,10 @@ export function sqliteAsD1(sqlite: SqliteHandle): D1Database {
         return colName ? row[colName] : { ...row };
       },
       async all() {
-        const rows = (sqlite.prepare(sql).all(...boundParams) as Record<string, unknown>[]).map((r) => ({ ...r }));
-        return { results: rows, success: true };
+        return { results: cloneRows(sqlite.prepare(sql).all(...boundParams)), success: true };
       },
       async run() {
-        const info = sqlite.prepare(sql).run(...boundParams);
-        return {
-          success: true,
-          meta: {
-            changes: Number(info.changes || 0),
-            last_row_id: Number(info.lastInsertRowid || 0),
-          },
-        };
+        return { success: true, meta: metaOf(sqlite.prepare(sql).run(...boundParams)) };
       },
       _execSync: () => runSync(sql, boundParams),
     };

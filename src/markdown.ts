@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { esc, state } from './api.ts';
+import { api, avatarHtml, esc, ICONS, loadAiPanel, state, toast, type ApiData } from './api.ts';
 
 marked.setOptions({
   gfm: true,
@@ -89,4 +89,335 @@ export function renderMarkdown(raw: unknown, { allowExternalImages = true }: { a
     html = html.replace(new RegExp(`<p>TASKLOGDETAILBLOCK${idx}END</p>|TASKLOGDETAILBLOCK${idx}END`, 'g'), () => blk);
   });
   return html;
+}
+
+interface UploadOpts {
+  projectKey?: string;
+  issueId?: ApiData;
+  wikiId?: ApiData;
+  onUploaded?: (att: ApiData) => void;
+}
+
+function insertMarkdownSyntax(ta: HTMLTextAreaElement, before: string, after = '') {
+  const start = ta.selectionStart;
+  const end = ta.selectionEnd;
+  const sel = ta.value.slice(start, end);
+  ta.value = ta.value.slice(0, start) + before + sel + after + ta.value.slice(end);
+  ta.focus();
+  ta.selectionStart = start + before.length;
+  ta.selectionEnd = start + before.length + sel.length;
+}
+
+export function renderNotifyChipsHtml(members: ApiData[] = [], selectedIds: Set<number> = new Set(), prefix = 'notify') {
+  const list = members.filter((m: ApiData) => m.id !== state.user?.id);
+  if (list.length === 0) {
+    return `<span class="text-xs text-muted">通知可能な他メンバーがいません</span>`;
+  }
+  return `
+    <div class="notify-chips" data-notify-group="${esc(prefix)}">
+      ${list
+        .map(
+          (m: ApiData) => `
+        <button type="button" class="notify-chip ${selectedIds.has(m.id) ? 'selected' : ''}" data-notify-uid="${m.id}">
+          ${avatarHtml(m.name, m.avatar_color, 'avatar-sm')}
+          <span>${esc(m.name)}</span>
+        </button>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+export function bindNotifyChips(root: HTMLElement, selectedIds: Set<number>) {
+  root.querySelectorAll<HTMLElement>('[data-notify-uid]').forEach((btn) => {
+    btn.onclick = () => {
+      const uid = Number(btn.dataset.notifyUid);
+      if (selectedIds.has(uid)) {
+        selectedIds.delete(uid);
+        btn.classList.remove('selected');
+      } else {
+        selectedIds.add(uid);
+        btn.classList.add('selected');
+      }
+    };
+  });
+}
+
+async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null }: UploadOpts) {
+  if (!projectKey) {
+    toast('アップロード先のプロジェクトが特定できません', 'error');
+    return null;
+  }
+  const fd = new FormData();
+  fd.append('file', file);
+  if (issueId) fd.append('issue_id', String(issueId));
+  if (wikiId) fd.append('wiki_id', String(wikiId));
+  // Without an issue or page yet, the file is kept out of the shared files and attached when the issue or page is saved.
+  if (!issueId && !wikiId) fd.append('inline', '1');
+  toast(`${file.name} をアップロード中...`);
+  const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, {
+    method: 'POST',
+    body: fd,
+  });
+  return res.attachment;
+}
+
+function attachMentionAutocomplete(root: HTMLElement, ta: HTMLTextAreaElement, members: ApiData[] = []) {
+  if (members.length === 0) return { openPicker: () => {} };
+  let popup: HTMLDivElement | null = null;
+  let activeIdx = 0;
+  let currentMatches: ApiData[] = [];
+  let triggerStart = -1;
+
+  const closePopup = () => {
+    if (popup) {
+      popup.remove();
+      popup = null;
+    }
+    triggerStart = -1;
+    currentMatches = [];
+  };
+
+  const applySelection = (member: ApiData) => {
+    const pos = ta.selectionStart;
+    const start = triggerStart >= 0 ? triggerStart : pos;
+    const before = ta.value.slice(0, start);
+    const after = ta.value.slice(pos);
+    const inserted = `@${member.user_id} `;
+    ta.value = before + inserted + after;
+    const nextPos = before.length + inserted.length;
+    ta.focus();
+    ta.selectionStart = nextPos;
+    ta.selectionEnd = nextPos;
+    closePopup();
+  };
+
+  const renderPopup = (query: string) => {
+    const q = query.toLowerCase();
+    currentMatches = members
+      .filter(
+        (m: ApiData) =>
+          (m.name || '').toLowerCase().includes(q) ||
+          (m.user_id || '').toLowerCase().includes(q) ||
+          (m.email || '').toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+    if (currentMatches.length === 0) {
+      closePopup();
+      return;
+    }
+    if (activeIdx >= currentMatches.length) activeIdx = 0;
+    if (!popup) {
+      popup = document.createElement('div');
+      popup.className = 'mention-popup';
+      root.appendChild(popup);
+    }
+    popup.innerHTML = currentMatches
+      .map(
+        (m: ApiData, idx: number) => `
+      <button type="button" class="mention-option ${idx === activeIdx ? 'active' : ''}" data-mention-idx="${idx}">
+        ${avatarHtml(m.name, m.avatar_color, 'avatar-sm')}
+        <div style="min-width:0;flex:1;">
+          <div style="font-weight:600;line-height:1.2;">${esc(m.name)}</div>
+          <div class="text-xs text-muted">@${esc(m.user_id)}</div>
+        </div>
+      </button>
+    `
+      )
+      .join('');
+    popup.querySelectorAll<HTMLElement>('[data-mention-idx]').forEach((btn) => {
+      btn.onmousedown = (ev: MouseEvent) => {
+        ev.preventDefault();
+        applySelection(currentMatches[Number(btn.dataset.mentionIdx)]);
+      };
+    });
+  };
+
+  const checkTrigger = () => {
+    const pos = ta.selectionStart;
+    const before = ta.value.slice(0, pos);
+    const m = before.match(/(^|[\s(])@([a-zA-Z0-9_.-]*)$/);
+    if (m) {
+      triggerStart = pos - m[2].length - 1;
+      activeIdx = 0;
+      renderPopup(m[2]);
+    } else {
+      closePopup();
+    }
+  };
+
+  ta.addEventListener('input', checkTrigger);
+  ta.addEventListener('blur', () => setTimeout(closePopup, 150));
+  ta.addEventListener('keydown', (e: KeyboardEvent) => {
+    if (!popup || currentMatches.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      activeIdx = (activeIdx + 1) % currentMatches.length;
+      renderPopup(ta.value.slice(triggerStart + 1, ta.selectionStart));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length;
+      renderPopup(ta.value.slice(triggerStart + 1, ta.selectionStart));
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      applySelection(currentMatches[activeIdx]);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closePopup();
+    }
+  });
+
+  return {
+    openPicker: () => {
+      insertMarkdownSyntax(ta, '@');
+      checkTrigger();
+    },
+  };
+}
+
+/** What `runAiReview` is told it reviews, by toolbar prefix. */
+const AI_REVIEW_TARGETS: Record<string, string> = { issue: 'issue', cm: 'comment', wiki: 'wiki', doc: 'document' };
+
+const MD_ACTIONS: Partial<Record<string, [string, string?]>> = {
+  bold: ['**', '**'],
+  italic: ['*', '*'],
+  strike: ['~~', '~~'],
+  ul: ['\n- '],
+  ol: ['\n1. '],
+  task: ['\n- [ ] '],
+  quote: ['\n> '],
+  code: ['\n```\n', '\n```\n'],
+  link: ['[リンクテキスト](https://', ')'],
+  table: ['\n| 列1 | 列2 |\n| --- | --- |\n| 値1 | 値2 |\n'],
+  toggle: ['\n:::details 詳細タイトル\n', '\n:::\n'],
+};
+
+/** `mention` adds the @ button; only issues and comments notify the users they mention. */
+export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true } = {}) {
+  return `
+    <div class="md-toolbar">
+      <div class="md-toolbar-group">
+        ${mention ? '<button type="button" class="md-tool-btn" data-md-act="mention" title="メンバーにメンション (@)">@</button>' : ''}
+        <button type="button" class="md-tool-btn" data-md-act="image" title="画像・ファイルをアップロード挿入（コピペ/D&Dも対応）">${ICONS.image}</button>
+        <input type="file" id="${prefix}-inline-upload" style="display:none;" multiple />
+        <button type="button" class="md-tool-btn" data-md-act="toggle" title="折りたたみトグル (:::details)">${ICONS.sliders}</button>
+      </div>
+      <div class="md-toolbar-group">
+        <button type="button" class="btn-pill ai-pill" style="height:24px;padding:0 9px;font-size:11px;margin-right:4px;" id="${prefix}-ai-review-btn">${ICONS.sparkle} AIレビュー</button>
+        <button type="button" class="md-tool-btn" data-md-act="bold" title="太字"><strong>B</strong></button>
+        <button type="button" class="md-tool-btn" data-md-act="italic" title="斜体"><em>I</em></button>
+        <button type="button" class="md-tool-btn" data-md-act="strike" title="打ち消し線"><s>S</s></button>
+        <button type="button" class="md-tool-btn" data-md-act="ul" title="箇条書き">•≡</button>
+        <button type="button" class="md-tool-btn" data-md-act="ol" title="番号付きリスト">1.</button>
+        <button type="button" class="md-tool-btn" data-md-act="task" title="チェックリスト">${ICONS.checkSquare}</button>
+        <button type="button" class="md-tool-btn" data-md-act="table" title="テーブル">⊞</button>
+        <button type="button" class="md-tool-btn" data-md-act="quote" title="引用">${ICONS.quote}</button>
+        <button type="button" class="md-tool-btn" data-md-act="code" title="コードブロック">{}</button>
+        <button type="button" class="md-tool-btn" data-md-act="link" title="リンク">${ICONS.link}</button>
+        <button type="button" class="btn btn-xs" style="margin-left:4px;" id="${prefix}-toggle-preview">プレビュー</button>
+      </div>
+    </div>
+  `;
+}
+
+export function bindMarkdownToolbar(
+  root: HTMLElement,
+  ta: HTMLTextAreaElement,
+  previewEl: HTMLElement | null,
+  prefix = 'md',
+  members: ApiData[] = [],
+  uploadOpts: UploadOpts = {}
+) {
+  let previewMode = false;
+  const projectKey = uploadOpts.projectKey || state.projectMeta?.project?.project_key || '';
+  const mentionCtrl = attachMentionAutocomplete(root, ta, members);
+
+  const handleFilesInsert = async (files: File[]) => {
+    for (const file of files) {
+      try {
+        const att = await uploadEditorFile(file, {
+          projectKey,
+          issueId: uploadOpts.issueId || null,
+          wikiId: uploadOpts.wikiId || null,
+        });
+        if (!att) continue;
+        const url = `/api/attachments/${att.id}/download`;
+        const isImg = (file.type || '').startsWith('image/');
+        insertMarkdownSyntax(ta, isImg ? `\n![${att.filename}](${url})\n` : `\n[${att.filename}](${url})\n`);
+        toast(`${att.filename} をアップロードしました`);
+        if (uploadOpts.onUploaded) uploadOpts.onUploaded(att);
+      } catch (err) {
+        toast((err as Error).message, 'error');
+      }
+    }
+  };
+
+  ta.addEventListener('paste', (e: ClipboardEvent) => {
+    const items = [...(e.clipboardData?.items || [])];
+    const imageFiles = items
+      .filter((it: DataTransferItem) => it.kind === 'file' && it.type.startsWith('image/'))
+      .map((it: DataTransferItem) => it.getAsFile())
+      .filter(Boolean) as File[];
+    if (imageFiles.length > 0 && projectKey) {
+      e.preventDefault();
+      handleFilesInsert(imageFiles);
+    }
+  });
+
+  root.addEventListener('dragover', (e: DragEvent) => {
+    if (e.dataTransfer?.types.includes('Files')) {
+      e.preventDefault();
+      root.classList.add('drop-active');
+    }
+  });
+  root.addEventListener('dragleave', () => root.classList.remove('drop-active'));
+  root.addEventListener('drop', (e: DragEvent) => {
+    root.classList.remove('drop-active');
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length > 0 && projectKey) {
+      e.preventDefault();
+      handleFilesInsert(files);
+    }
+  });
+
+  const fileIn = root.querySelector<HTMLInputElement>(`#${prefix}-inline-upload`);
+  if (fileIn) {
+    fileIn.onchange = async () => {
+      const files = [...(fileIn.files || [])];
+      if (files.length > 0) await handleFilesInsert(files);
+      fileIn.value = '';
+    };
+  }
+
+  root.querySelectorAll<HTMLElement>('[data-md-act]').forEach((btn) => {
+    btn.onclick = () => {
+      const act = btn.dataset.mdAct!;
+      if (act === 'image') fileIn?.click();
+      else if (act === 'mention') mentionCtrl.openPicker();
+      else {
+        const pair = MD_ACTIONS[act];
+        if (pair) insertMarkdownSyntax(ta, pair[0], pair[1]);
+      }
+    };
+  });
+
+  const aiBtn = root.querySelector<HTMLElement>(`#${prefix}-ai-review-btn`);
+  if (aiBtn) {
+    aiBtn.onclick = async () => {
+      const { runAiReview } = await loadAiPanel();
+      await runAiReview(ta, AI_REVIEW_TARGETS[prefix] || 'comment');
+    };
+  }
+
+  const toggleBtn = root.querySelector<HTMLElement>(`#${prefix}-toggle-preview`);
+  if (toggleBtn && previewEl) {
+    toggleBtn.onclick = () => {
+      previewMode = !previewMode;
+      previewEl.innerHTML = previewMode ? renderMarkdown(ta.value || '（内容なし）') : '';
+      ta.style.display = previewMode ? 'none' : 'block';
+      previewEl.style.display = previewMode ? 'block' : 'none';
+      toggleBtn.textContent = previewMode ? '編集に戻る' : 'プレビュー';
+    };
+  }
 }

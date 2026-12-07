@@ -106,7 +106,7 @@ export interface MfaChallenge {
  * The user has entered too many wrong codes across all their challenges in the last 15 minutes, so
  * sign-in pauses: opening many challenges first does not buy more guesses.
  */
-export async function mfaPaused(db: D1Database, userId: number): Promise<boolean> {
+async function mfaPaused(db: D1Database, userId: number): Promise<boolean> {
   const windowStart = sqlTime(Date.now() - USER_FAILURE_WINDOW_MS);
   await db.prepare('DELETE FROM mfa_challenges WHERE created_at <= ?').bind(windowStart).run();
   const recent = await db
@@ -132,8 +132,7 @@ export async function issueMfaChallenge(db: D1Database, userId: number): Promise
 }
 
 export type MfaAttemptReservation =
-  | { ok: true; challenge: MfaChallenge; attemptsLeft: number }
-  | { ok: false; reason: 'invalid' | 'locked' };
+  { ok: true; challenge: MfaChallenge; attemptsLeft: number } | { ok: false; reason: 'invalid' | 'locked' };
 
 /**
  * Atomically claims one verification attempt on the challenge before checking the code, so

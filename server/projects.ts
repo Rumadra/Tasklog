@@ -1,10 +1,10 @@
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { requireAuth } from './auth.ts';
-import { apiContext, apiNotFound, rawParam } from './context.ts';
+import { apiContext, apiNotFound, digitsParam, rawParam } from './context.ts';
 import { getProjectByKeyOrId } from './db.ts';
-import { error } from './http.ts';
-import type { AuthUser, ProjectRow, UserRole } from './types.ts';
+import { error, isValidHexColor, json, parseBody } from './http.ts';
+import type { AuthUser, ProjectRow, RequestBody, UserRole } from './types.ts';
 
 /**
  * What a user may do in one project: a space admin acts as a project admin everywhere,
@@ -79,4 +79,57 @@ const FEATURE_LABELS: Record<ProjectFeature, string> = { chart: 'チャート', 
 export function featureDisabled(project: ProjectRow, feature: ProjectFeature): Response | null {
   if (project[`${feature}_enabled`]) return null;
   return error(`このプロジェクトでは${FEATURE_LABELS[feature]}を使用しない設定になっています`, 403, 'FEATURE_DISABLED');
+}
+
+export async function withProjectBody(
+  c: CloudContext,
+  guard: ProjectGuard,
+  fn: (ctx: { env: CloudContext['env']; project: ProjectRow; user: AuthUser; body: RequestBody }) => Promise<Response>
+): Promise<Response> {
+  if (guard.denied) return guard.denied;
+  return fn({ env: c.env, project: guard.project, user: guard.user, body: await parseBody(c.req.raw) });
+}
+
+export async function createColorOrderedResource(
+  c: CloudContext,
+  guard: ProjectGuard,
+  {
+    table,
+    key,
+    emptyNameError,
+    defaultColor,
+    withClosed = false,
+  }: { table: 'issue_types' | 'statuses'; key: string; emptyNameError: string; defaultColor: string; withClosed?: boolean }
+): Promise<Response> {
+  return withProjectBody(c, guard, async ({ env, project, body }) => {
+    if (!body.name) return error(emptyNameError, 400);
+    const color = body.color === undefined || body.color === '' ? defaultColor : String(body.color).trim();
+    if (!isValidHexColor(color)) return error('色は #RRGGBB 形式で指定してください', 400);
+    const orderSubquery = `(SELECT COALESCE(MAX(display_order), 0) + 1 FROM ${table} WHERE project_id = ?)`;
+    const isClosed = body.is_closed ? 1 : 0;
+    const sql = withClosed
+      ? `INSERT INTO ${table} (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ${orderSubquery}, ?)`
+      : `INSERT INTO ${table} (project_id, name, color, display_order) VALUES (?, ?, ?, ${orderSubquery})`;
+    const binds: (string | number)[] = [project.id, String(body.name).trim(), color, project.id];
+    if (withClosed) binds.push(isClosed);
+    const res = await env.DB.prepare(sql)
+      .bind(...binds)
+      .run();
+    const item: Record<string, unknown> = { id: res.meta.last_row_id, project_id: project.id, name: body.name, color };
+    if (withClosed) item.is_closed = isClosed;
+    return json({ [key]: item }, 201);
+  });
+}
+
+export async function deleteProjectResource(
+  c: CloudContext,
+  guard: ProjectGuard,
+  table: string,
+  { idCol = 'id', checkZeroId = false }: { idCol?: string; checkZeroId?: boolean } = {}
+): Promise<Response> {
+  if (guard.denied) return guard.denied;
+  const id = digitsParam(c, 'id');
+  if (id === null || (checkZeroId && !Number(id))) return apiNotFound(c);
+  await c.env.DB.prepare(`DELETE FROM ${table} WHERE ${idCol} = ? AND project_id = ?`).bind(Number(id), guard.project.id).run();
+  return json({ ok: true });
 }

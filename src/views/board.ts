@@ -10,6 +10,7 @@ import {
   formatDateShort,
   isOverdue,
   flameIconHtml,
+  optionsHtml,
   type ApiData,
   type ApiError,
 } from '../api.ts';
@@ -52,32 +53,20 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       <div class="board-filter-grid mb-3" style="${filterVisible ? '' : 'display:none;'}">
         <div class="filter-field">
           <label for="b-type">種別</label>
-          <select class="form-control" id="b-type">
-            <option value=""></option>
-            ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}" ${String(filter.issueTypeId) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
-          </select>
+          <select class="form-control" id="b-type"><option value=""></option>${optionsHtml(meta.issueTypes, filter.issueTypeId)}</select>
         </div>
         <div class="filter-field">
           <label for="b-cat">カテゴリー</label>
-          <select class="form-control" id="b-cat">
-            <option value=""></option>
-            ${meta.categories.map((c: ApiData) => `<option value="${c.id}" ${String(filter.categoryId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-          </select>
+          <select class="form-control" id="b-cat"><option value=""></option>${optionsHtml(meta.categories, filter.categoryId)}</select>
         </div>
         <div class="filter-field">
           <label for="b-ms">マイルストーン</label>
-          <select class="form-control" id="b-ms">
-            <option value=""></option>
-            ${meta.milestones.map((m: ApiData) => `<option value="${m.id}" ${String(filter.milestoneId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-          </select>
+          <select class="form-control" id="b-ms"><option value=""></option>${optionsHtml(meta.milestones, filter.milestoneId)}</select>
         </div>
         <div class="filter-field">
           <label for="b-assignee">担当者</label>
           <div class="assignee-filter-wrap">
-            <select class="form-control" id="b-assignee">
-              <option value=""></option>
-              ${meta.members.map((m: ApiData) => `<option value="${m.id}" ${String(filter.assigneeId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-            </select>
+            <select class="form-control" id="b-assignee"><option value=""></option>${optionsHtml(meta.members, filter.assigneeId)}</select>
             <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="b-assignee-me" title="自分が担当">${ICONS.me}</button>
           </div>
         </div>

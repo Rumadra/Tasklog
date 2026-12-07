@@ -13,6 +13,8 @@ import {
   formatDateShort,
   isOverdue,
   flameIconHtml,
+  optionsHtml,
+  toggleAnchoredMenu,
   type ApiData,
   type ApiError,
 } from '../api.ts';
@@ -336,23 +338,39 @@ function summaryHtml(applied: Conditions, choices: Record<ListKey, Choice[]>): s
 }
 
 export async function renderIssueSearch(container: HTMLElement): Promise<void> {
+  const count = storedCount();
+  const columns = storedColumns();
+  const hasQuery = location.search !== '';
+  const initialApplied = hasQuery ? readApplied(new URLSearchParams(location.search)) : null;
+  const initialApiQuery = initialApplied ? conditionParams(initialApplied) : null;
+  if (initialApplied && initialApiQuery) {
+    initialApiQuery.set('sort', initialApplied.sort);
+    initialApiQuery.set('order', initialApplied.order);
+    initialApiQuery.set('offset', String(initialApplied.offset));
+    initialApiQuery.set('count', String(count));
+  }
+  const initialResultsPromise = initialApiQuery
+    ? api(`/api/search/issues?${initialApiQuery}`).catch((err: ApiError) => ({ __error: err }))
+    : null;
+  const initialKeywordPromise = initialApplied?.texts.keyword
+    ? api(`/api/search?q=${encodeURIComponent(initialApplied.texts.keyword)}`)
+    : null;
+
   const [projectsRes, usersRes] = await Promise.all([api('/api/projects'), api('/api/users')]);
   const projects: ApiData[] = projectsRes.projects || [];
   const users: Choice[] = toChoices(usersRes.users || []);
 
   // Opened without conditions: every state but the closed ones, newest update first.
   let defaultChoices: Awaited<ReturnType<typeof projectChoices>> | null = null;
-  if (location.search === '') {
+  if (!hasQuery) {
     defaultChoices = await projectChoices([], projects);
     const defaults = emptyConditions();
     defaults.lists.status = defaultChoices.status.filter((s) => !s.closed).map((s) => s.value);
     history.replaceState({}, '', searchHref(defaults, 'updated', 'desc', 0));
   }
 
-  const applied = readApplied(new URLSearchParams(location.search));
+  const applied = initialApplied ?? readApplied(new URLSearchParams(location.search));
   const form = cloneConditions(applied);
-  const count = storedCount();
-  const columns = storedColumns();
 
   const fixedChoices = {
     projectId: projects.map((p) => ({ value: String(p.id), label: p.name })),
@@ -368,13 +386,18 @@ export async function renderIssueSearch(container: HTMLElement): Promise<void> {
   const choices: Record<ListKey, Choice[]> = { ...appliedChoices };
   const filterText: Partial<Record<ListKey, string>> = {};
 
-  const apiQuery = conditionParams(applied);
-  apiQuery.set('sort', applied.sort);
-  apiQuery.set('order', applied.order);
-  const everyMatch = apiQuery.toString();
+  const apiQuery = initialApiQuery ?? conditionParams(applied);
+  const everyMatchQuery = conditionParams(applied);
+  everyMatchQuery.set('sort', applied.sort);
+  everyMatchQuery.set('order', applied.order);
+  const everyMatch = everyMatchQuery.toString();
   const csvHref = (withComments: boolean) => `/api/search/issues?${everyMatch}&format=csv${withComments ? '&comments=true' : ''}`;
-  apiQuery.set('offset', String(applied.offset));
-  apiQuery.set('count', String(count));
+  if (!initialApiQuery) {
+    apiQuery.set('sort', applied.sort);
+    apiQuery.set('order', applied.order);
+    apiQuery.set('offset', String(applied.offset));
+    apiQuery.set('count', String(count));
+  }
 
   container.innerHTML = `
     <div class="issue-search">
@@ -639,8 +662,20 @@ export async function renderIssueSearch(container: HTMLElement): Promise<void> {
     refreshProjectChoices();
   }
 
-  await renderResults(root.querySelector<HTMLElement>('#issue-search-results')!, applied, apiQuery, count, columns, csvHref);
-  if (applied.texts.keyword) await renderKeywordHits(root.querySelector<HTMLElement>('#issue-search-keyword-hits')!, applied.texts.keyword);
+  await Promise.all([
+    renderResults(
+      root.querySelector<HTMLElement>('#issue-search-results')!,
+      applied,
+      apiQuery,
+      count,
+      columns,
+      csvHref,
+      initialResultsPromise
+    ),
+    applied.texts.keyword
+      ? renderKeywordHits(root.querySelector<HTMLElement>('#issue-search-keyword-hits')!, applied.texts.keyword, initialKeywordPromise)
+      : Promise.resolve(),
+  ]);
 }
 
 function pagerHtml(applied: Applied, total: number, count: number): string {
@@ -667,11 +702,13 @@ async function renderResults(
   apiQuery: URLSearchParams,
   count: number,
   columns: ColumnSetting[],
-  csvHref: (withComments: boolean) => string
+  csvHref: (withComments: boolean) => string,
+  prefetched: Promise<ApiData> | null = null
 ): Promise<void> {
   let data: ApiData;
   try {
-    data = await api(`/api/search/issues?${apiQuery}`);
+    data = await (prefetched ?? api(`/api/search/issues?${apiQuery}`));
+    if (data.__error) throw data.__error;
   } catch (err) {
     host.innerHTML = `<div class="card"><div class="empty-state">${esc((err as ApiError).message)}</div></div>`;
     return;
@@ -805,25 +842,22 @@ async function renderResults(
 
   const moreButton = host.querySelector<HTMLElement>('#issue-search-more')!;
   moreButton.onclick = (e) => {
-    e.stopPropagation();
-    const anchor = moreButton.parentElement!;
-    const open = anchor.querySelector('.dropdown-menu');
-    document.querySelectorAll('.dropdown-menu').forEach((m) => m.remove());
-    if (open) return;
-    const menu = document.createElement('div');
-    menu.className = 'dropdown-menu align-right';
+    document.querySelectorAll('.dropdown-menu').forEach((m) => {
+      if (m.parentElement !== moreButton.parentElement) m.remove();
+    });
+    const menu = toggleAnchoredMenu(
+      e,
+      `<a role="menuitem" class="dropdown-item" href="${esc(csvHref(false))}" download><span class="dd-icon">${ICONS.file}</span>CSV</a>
+      <a role="menuitem" class="dropdown-item" href="${esc(csvHref(true))}" download><span class="dd-icon">${ICONS.file}</span>CSV (コメントあり)</a>`
+    );
+    if (!menu) return;
     menu.setAttribute('role', 'menu');
-    menu.innerHTML = `
-      <a role="menuitem" class="dropdown-item" href="${esc(csvHref(false))}" download><span class="dd-icon">${ICONS.file}</span>CSV</a>
-      <a role="menuitem" class="dropdown-item" href="${esc(csvHref(true))}" download><span class="dd-icon">${ICONS.file}</span>CSV (コメントあり)</a>
-    `;
     menu.onclick = () => setTimeout(() => menu.remove());
-    anchor.appendChild(menu);
   };
 }
 
-async function renderKeywordHits(host: HTMLElement, keyword: string): Promise<void> {
-  const data = await api(`/api/search?q=${encodeURIComponent(keyword)}`);
+async function renderKeywordHits(host: HTMLElement, keyword: string, prefetched: Promise<ApiData> | null = null): Promise<void> {
+  const data = await (prefetched ?? api(`/api/search?q=${encodeURIComponent(keyword)}`));
   const wikis: ApiData[] = data.wikis;
   const projects: ApiData[] = data.projects;
   if (wikis.length === 0 && projects.length === 0) return;
@@ -878,8 +912,7 @@ async function openBulkDialog(issues: ApiData[]): Promise<void> {
     (a, b) => a.id === b.id
   );
   const keep = '<option value="__keep__">変更しない</option>';
-  const options = (rows: { value: string | number; label: string }[]) =>
-    rows.map((r) => `<option value="${esc(r.value)}">${esc(r.label)}</option>`).join('');
+  const options = (rows: ApiData[]) => optionsHtml(rows);
 
   openModal(
     `選択した課題 (${issues.length}件) をまとめて操作`,
@@ -887,23 +920,24 @@ async function openBulkDialog(issues: ApiData[]): Promise<void> {
       <form id="issue-search-bulk-form">
         <div class="form-group">
           <label class="form-label" for="bulk-status">状態</label>
-          <select class="form-control" id="bulk-status" name="status">${keep}${options(states.map((s) => ({ value: s.name, label: s.name })))}</select>
+          <select class="form-control" id="bulk-status" name="status">${keep}${optionsHtml(
+            states,
+            '',
+            (s) => s.name,
+            (s) => s.name
+          )}</select>
         </div>
         <div class="form-group">
           <label class="form-label" for="bulk-priority">優先度</label>
-          <select class="form-control" id="bulk-priority" name="priority_id">${keep}${options(state.priorities.map((p) => ({ value: p.id, label: p.name })))}</select>
+          <select class="form-control" id="bulk-priority" name="priority_id">${keep}${options(state.priorities)}</select>
         </div>
         <div class="form-group">
           <label class="form-label" for="bulk-assignee">担当者</label>
-          <select class="form-control" id="bulk-assignee" name="assignee_id">${keep}<option value="">未設定にする</option>${options(
-            members.map((m) => ({ value: m.id, label: m.name }))
-          )}</select>
+          <select class="form-control" id="bulk-assignee" name="assignee_id">${keep}<option value="">未設定にする</option>${options(members)}</select>
         </div>
         <div class="form-group">
           <label class="form-label" for="bulk-resolution">完了理由</label>
-          <select class="form-control" id="bulk-resolution" name="resolution_id">${keep}<option value="">未設定にする</option>${options(
-            state.resolutions.map((r) => ({ value: r.id, label: r.name }))
-          )}</select>
+          <select class="form-control" id="bulk-resolution" name="resolution_id">${keep}<option value="">未設定にする</option>${options(state.resolutions)}</select>
         </div>
         <div class="form-group">
           <label class="form-label" for="bulk-comment">コメント</label>

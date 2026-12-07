@@ -1,8 +1,8 @@
 /** RFC 6238 time-based one-time passwords (HMAC-SHA1, 30-second steps) with RFC 4648 base32 secrets. */
 
 const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
-export const TOTP_STEP_SECONDS = 30;
-export const TOTP_DIGITS = 6;
+const TOTP_STEP_SECONDS = 30;
+const TOTP_DIGITS = 6;
 
 export function base32Encode(bytes: Uint8Array): string {
   let out = '';

@@ -1,8 +1,8 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
-import { recordActivity, trackRecent } from '#server/db.ts';
+import { recordActivity } from '#server/db.ts';
 import { deleteStoredFiles } from '#server/files.ts';
-import { json, safeJsonParse } from '#server/http.ts';
+import { json, nowSql, safeJsonParse } from '#server/http.ts';
 import { requireIssue, updateIssue } from '#server/issues.ts';
 import { visibleProjects } from '#server/projects.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
@@ -57,8 +57,6 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user, issue } = await requireIssue(c);
   if (denied) return denied;
-
-  await trackRecent(env.DB, user.id, 'issue', issue.id);
 
   // An issue can point at one of another project; its key and summary are shown only to a reader who can open that project.
   const visible = visibleProjects(user, 'i.project_id');
@@ -115,9 +113,9 @@ export const GET = defineHandler(async (c) => {
        FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
        WHERE a.issue_id = ? ORDER BY a.created_at DESC`
     ).bind(issue.id),
-    env.DB.prepare(`SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`).bind(
-      issue.id
-    ),
+    env.DB.prepare(
+      `SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`
+    ).bind(issue.id),
     env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'issue' AND target_id = ?").bind(issue.id),
     env.DB.prepare(
       `SELECT ge.* FROM github_event_issues gei
@@ -153,6 +151,13 @@ export const GET = defineHandler(async (c) => {
       )
     );
   }
+  stmts.push(
+    env.DB.prepare(
+      `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
+       VALUES (?, 'issue', ?, ?)
+       ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
+    ).bind(user.id, issue.id, nowSql())
+  );
 
   const batchRes = await env.DB.batch(stmts);
   const detail = batchRes[0].results[0] as IssueDetail | undefined;

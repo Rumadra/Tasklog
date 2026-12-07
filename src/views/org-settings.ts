@@ -49,13 +49,14 @@ export async function renderOrgSettings(container: HTMLElement, initialSection =
   }
 
   async function load() {
-    const [orgRes, spaceRes, usersRes, pendingRes, invitedRes, suspendedRes] = await Promise.all([
+    const [orgRes, spaceRes, usersRes, pendingRes, invitedRes, suspendedRes, emailStatus] = await Promise.all([
       api('/api/org'),
-      api('/api/space'),
-      api('/api/users'),
+      section === 'access' ? api('/api/space') : Promise.resolve({ space: state.space }),
+      section === 'users' ? api('/api/users') : Promise.resolve({ users: [] }),
       api('/api/users?status=pending'),
-      api('/api/users?status=invited'),
-      api('/api/users?status=suspended'),
+      section === 'users' ? api('/api/users?status=invited') : Promise.resolve({ users: [] }),
+      section === 'users' ? api('/api/users?status=suspended') : Promise.resolve({ users: [] }),
+      section === 'email' ? api('/api/org/email-status') : Promise.resolve(null),
     ]);
     const org = orgRes.org;
     const space = spaceRes.space;
@@ -144,96 +145,74 @@ export async function renderOrgSettings(container: HTMLElement, initialSection =
         </form>
       `;
     } else if (section === 'users') {
+      const queueCard = (
+        title: string,
+        desc: string,
+        list: ApiData[],
+        extraCol: string,
+        actionWidth: string,
+        renderRow: (u: ApiData) => string
+      ) =>
+        list.length
+          ? `<div class="card mb-3">
+              <div class="card-header"><span>${esc(title)} (${list.length}人)</span></div>
+              <div class="card-body">
+                <p class="text-xs text-muted mb-3">${esc(desc)}</p>
+                <table class="data-table">
+                  <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th>${extraCol}<th style="width:${actionWidth};">操作</th></tr></thead>
+                  <tbody>
+                    ${list
+                      .map(
+                        (u: ApiData) => `
+                      <tr>
+                        <td><strong>${esc(u.name)}</strong></td>
+                        <td>@${esc(u.user_id)}</td>
+                        <td class="text-muted">${esc(u.email)}</td>
+                        ${renderRow(u)}
+                      </tr>`
+                      )
+                      .join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`
+          : '';
       contentHtml = `
         <h2 class="org-section-title">ユーザー (${users.length}名)</h2>
-        ${
-          pendingUsers.length
-            ? `<div class="card mb-3">
-                <div class="card-header"><span>承認待ちのユーザー (${pendingUsers.length}人)</span></div>
-                <div class="card-body">
-                  <p class="text-xs text-muted mb-3">新規登録したユーザーは、承認するまでログインできません。</p>
-                  <table class="data-table">
-                    <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th><th>登録日時</th><th style="width:140px;">操作</th></tr></thead>
-                    <tbody>
-                      ${pendingUsers
-                        .map(
-                          (u: ApiData) => `
-                        <tr>
-                          <td><strong>${esc(u.name)}</strong></td>
-                          <td>@${esc(u.user_id)}</td>
-                          <td class="text-muted">${esc(u.email)}</td>
-                          <td class="text-muted">${esc(formatDateTime(u.created_at))}</td>
-                          <td class="flex gap-2">
-                            <button type="button" class="btn btn-primary btn-xs" data-approve-user="${u.id}">承認</button>
-                            <button type="button" class="btn btn-xs" data-reject-user="${u.id}" style="color:#D9534F;">拒否</button>
-                          </td>
-                        </tr>`
-                        )
-                        .join('')}
-                    </tbody>
-                  </table>
-                </div>
-              </div>`
-            : ''
-        }
-        ${
-          invitedUsers.length
-            ? `<div class="card mb-3">
-                <div class="card-header"><span>招待待ちのユーザー (${invitedUsers.length}人)</span></div>
-                <div class="card-body">
-                  <p class="text-xs text-muted mb-3">招待リンクを発行すると本人のメールアドレスに送り、同じリンクをコピーします。本人がリンクからパスワードを決めるとログインできます。有効期限は7日間で、再発行すると前のリンクは使えなくなります。</p>
-                  <table class="data-table">
-                    <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th><th style="width:220px;">操作</th></tr></thead>
-                    <tbody>
-                      ${invitedUsers
-                        .map(
-                          (u: ApiData) => `
-                        <tr>
-                          <td><strong>${esc(u.name)}</strong></td>
-                          <td>@${esc(u.user_id)}</td>
-                          <td class="text-muted">${esc(u.email)}</td>
-                          <td class="flex gap-2">
-                            <button type="button" class="btn btn-primary btn-xs" data-invite-user="${u.id}">招待リンクを送信・コピー</button>
-                            <button type="button" class="btn btn-xs" data-del-user="${u.id}" style="color:#D9534F;">削除</button>
-                          </td>
-                        </tr>`
-                        )
-                        .join('')}
-                    </tbody>
-                  </table>
-                </div>
-              </div>`
-            : ''
-        }
-        ${
-          suspendedUsers.length
-            ? `<div class="card mb-3">
-                <div class="card-header"><span>停止中のユーザー (${suspendedUsers.length}人)</span></div>
-                <div class="card-body">
-                  <p class="text-xs text-muted mb-3">IdP が SCIM で無効化したユーザーです。ログインできず、API キーも使えません。IdP で有効に戻すか、ここで停止を解除するとログインできます。</p>
-                  <table class="data-table">
-                    <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th><th style="width:160px;">操作</th></tr></thead>
-                    <tbody>
-                      ${suspendedUsers
-                        .map(
-                          (u: ApiData) => `
-                        <tr>
-                          <td><strong>${esc(u.name)}</strong></td>
-                          <td>@${esc(u.user_id)}</td>
-                          <td class="text-muted">${esc(u.email)}</td>
-                          <td class="flex gap-2">
-                            <button type="button" class="btn btn-primary btn-xs" data-resume-user="${u.id}">停止を解除</button>
-                            <button type="button" class="btn btn-xs" data-del-user="${u.id}" style="color:#D9534F;">削除</button>
-                          </td>
-                        </tr>`
-                        )
-                        .join('')}
-                    </tbody>
-                  </table>
-                </div>
-              </div>`
-            : ''
-        }
+        ${queueCard(
+          '承認待ちのユーザー',
+          '新規登録したユーザーは、承認するまでログインできません。',
+          pendingUsers,
+          '<th>登録日時</th>',
+          '140px',
+          (u) => `<td class="text-muted">${esc(formatDateTime(u.created_at))}</td>
+            <td class="flex gap-2">
+              <button type="button" class="btn btn-primary btn-xs" data-approve-user="${u.id}">承認</button>
+              <button type="button" class="btn btn-xs" data-reject-user="${u.id}" style="color:#D9534F;">拒否</button>
+            </td>`
+        )}
+        ${queueCard(
+          '招待待ちのユーザー',
+          '招待リンクを発行すると本人のメールアドレスに送り、同じリンクをコピーします。本人がリンクからパスワードを決めるとログインできます。有効期限は7日間で、再発行すると前のリンクは使えなくなります。',
+          invitedUsers,
+          '',
+          '220px',
+          (u) => `<td class="flex gap-2">
+            <button type="button" class="btn btn-primary btn-xs" data-invite-user="${u.id}">招待リンクを送信・コピー</button>
+            <button type="button" class="btn btn-xs" data-del-user="${u.id}" style="color:#D9534F;">削除</button>
+          </td>`
+        )}
+        ${queueCard(
+          '停止中のユーザー',
+          'IdP が SCIM で無効化したユーザーです。ログインできず、API キーも使えません。IdP で有効に戻すか、ここで停止を解除するとログインできます。',
+          suspendedUsers,
+          '',
+          '160px',
+          (u) => `<td class="flex gap-2">
+            <button type="button" class="btn btn-primary btn-xs" data-resume-user="${u.id}">停止を解除</button>
+            <button type="button" class="btn btn-xs" data-del-user="${u.id}" style="color:#D9534F;">削除</button>
+          </td>`
+        )}
         <div class="card">
           <div class="card-header"><span>組織メンバー管理</span></div>
           <div class="card-body">
@@ -317,7 +296,7 @@ export async function renderOrgSettings(container: HTMLElement, initialSection =
         <div id="org-audit-root"><div class="empty-state">読み込み中...</div></div>
       `;
     } else if (section === 'email') {
-      const { transport, preview } = await api('/api/org/email-status');
+      const { transport, preview } = emailStatus;
       const restricted = !!org.email_restrict_content;
       contentHtml = `
         <h2 class="org-section-title">メール通知・セキュリティ設定</h2>

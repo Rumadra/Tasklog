@@ -15,10 +15,10 @@ export const GET = defineHandler(async (c) => {
   // Id 0 is not an id, and this path needs one.
   if (!whId) return apiNotFound(c);
 
-  const hook = await env.DB.prepare('SELECT id FROM project_webhooks WHERE id = ? AND project_id = ?').bind(whId, project.id).first();
-  if (!hook) return error('Webhookが見つかりません', 404);
-  const { results } = await env.DB.prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY id DESC LIMIT 20')
-    .bind(whId)
-    .all<WebhookDeliveryRow>();
-  return json({ deliveries: results });
+  const [hookRes, deliveriesRes] = await env.DB.batch([
+    env.DB.prepare('SELECT id FROM project_webhooks WHERE id = ? AND project_id = ?').bind(whId, project.id),
+    env.DB.prepare('SELECT * FROM webhook_deliveries WHERE webhook_id = ? ORDER BY id DESC LIMIT 20').bind(whId),
+  ]);
+  if (hookRes.results.length === 0) return error('Webhookが見つかりません', 404);
+  return json({ deliveries: deliveriesRes.results as WebhookDeliveryRow[] });
 });

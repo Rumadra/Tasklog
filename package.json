@@ -40,7 +40,6 @@
   },
   "dependencies": {
     "@fontsource/open-sans": "^5.3.1",
-    "dayjs": "^1.11.13",
     "dompurify": "^3.2.4",
     "hono": "^4.13.23",
     "lucide": "^0.475.0",

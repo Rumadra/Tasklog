@@ -107,7 +107,7 @@ function defineTool(op: Operation): ToolDefinition {
 }
 
 /** The operations offered as tools under the given options. */
-export function toolOperations(options: Pick<McpOptions, 'toolsets' | 'readOnly'> = {}): Operation[] {
+function toolOperations(options: Pick<McpOptions, 'toolsets' | 'readOnly'> = {}): Operation[] {
   const toolsets = options.toolsets?.length ? options.toolsets : GROUPS.map((group) => group.id);
   return OPERATIONS.filter((op) => op.tool && toolsets.includes(op.group) && (!options.readOnly || op.method === 'GET'));
 }

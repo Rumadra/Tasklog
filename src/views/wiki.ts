@@ -1,8 +1,6 @@
-import { api, esc, toast, copyText, ICONS, formatDateTime } from '../api.ts';
+import { api, bindStarButtons, copyText, esc, formatDateTime, ICONS, toast, toggleAnchoredMenu } from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderMarkdown } from '../markdown.ts';
-import { bindStarButtons } from './dashboard.ts';
-import { renderMarkdownToolbarHtml, bindMarkdownToolbar } from './issue-form.ts';
+import { bindMarkdownToolbar, renderMarkdown, renderMarkdownToolbarHtml } from '../markdown.ts';
 
 export async function renderWiki(container: HTMLElement, projectKey: string) {
   const sp = new URLSearchParams(location.search);
@@ -280,21 +278,13 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     const moreBtn = container.querySelector<HTMLElement>('#wiki-more-btn');
     if (moreBtn && currentWiki) {
       moreBtn.onclick = (e: MouseEvent) => {
-        e.stopPropagation();
-        const host = (e.currentTarget as HTMLElement).parentElement!;
-        const ex = host.querySelector('.dropdown-menu');
-        if (ex) {
-          ex.remove();
-          return;
-        }
-        const menu = document.createElement('div');
-        menu.className = 'dropdown-menu align-right';
-        menu.style.minWidth = '170px';
-        menu.innerHTML = `
-          <div class="dropdown-item" id="wm-hist"><span class="dd-icon">${ICONS.clock}</span>更新履歴 (v${currentWiki.version || 1})</div>
-          ${currentWiki.name !== 'Home' ? `<div class="dropdown-divider"></div><div class="dropdown-item" id="wm-del" style="color:#d9383a;"><span class="dd-icon">${ICONS.trash}</span>ページを削除</div>` : ''}
-        `;
-        host.appendChild(menu);
+        const menu = toggleAnchoredMenu(
+          e,
+          `<div class="dropdown-item" id="wm-hist"><span class="dd-icon">${ICONS.clock}</span>更新履歴 (v${currentWiki.version || 1})</div>
+          ${currentWiki.name !== 'Home' ? `<div class="dropdown-divider"></div><div class="dropdown-item" id="wm-del" style="color:#d9383a;"><span class="dd-icon">${ICONS.trash}</span>ページを削除</div>` : ''}`,
+          '170px'
+        );
+        if (!menu) return;
         menu.querySelector<HTMLElement>('#wm-hist')!.onclick = () => {
           menu.remove();
           mode = 'history';

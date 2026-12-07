@@ -53,6 +53,7 @@ export default defineMiddleware(async (c, next) => {
         );
       }
       c.set('currentUser', gate.user);
+      c.set('mfaSetupRequired', gate.mfaSetupRequired);
       // A password session without the two-step verification the organization requires reaches only sign-in and enrolment.
       if (gate.user && !MFA_SETUP_ALLOWED.test(url.pathname) && gate.mfaSetupRequired) {
         return withExtensionCors(request, error('組織の設定により、2段階認証の設定が必要です。', 403, 'MFA_SETUP_REQUIRED'));

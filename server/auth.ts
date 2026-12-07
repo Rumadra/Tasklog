@@ -182,29 +182,18 @@ export function sessionCookieHeader(token: string, maxAgeSec: number): string {
   return `tasklog_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
 }
 
-/**
- * The active user an unexpired personal API key belongs to. Records the key's use, writing at most once a
- * minute per key so that a busy script does not turn every request into a database write.
- */
-async function authenticateApiKey(db: D1Database, apiKey: string): Promise<AuthUser | null> {
-  const now = nowSql();
-  const row = await db
-    .prepare(
-      `SELECT k.id AS key_id, u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at
-       FROM api_keys k
-       JOIN users u ON u.id = k.user_id
-       WHERE k.api_key = ? AND u.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > ?)`
-    )
-    .bind(apiKey, now)
-    .first<AuthUser & { key_id: number }>();
-  if (!row) return null;
-  const { key_id: keyId, ...user } = row;
-  const minuteAgo = new Date(Date.now() - 60_000).toISOString().replace('T', ' ').slice(0, 19);
-  await db
-    .prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)')
-    .bind(now, keyId, minuteAgo)
-    .run();
-  return user;
+function presentedToken(request: Request): string {
+  return (
+    new URL(request.url).searchParams.get('apiKey') ||
+    request.headers.get('X-API-Key') ||
+    (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
+  );
+}
+
+/** The session token a request presents: the session cookie, or a bearer / `apiKey` value that is not an API key. */
+function sessionTokenFrom(request: Request): string {
+  const presented = presentedToken(request);
+  return parseCookies(request).tasklog_session || (presented && !presented.startsWith('pk_') ? presented : '');
 }
 
 /**
@@ -212,20 +201,8 @@ async function authenticateApiKey(db: D1Database, apiKey: string): Promise<AuthU
  * session, so a key that leaks cannot read the user's other keys or issue itself a replacement that never expires.
  */
 export function refuseApiKey(request: Request): Response | null {
-  const url = new URL(request.url);
-  const bearer = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  const presented = [url.searchParams.get('apiKey'), request.headers.get('X-API-Key'), bearer].some((value) => value?.startsWith('pk_'));
-  if (!presented) return null;
+  if (!presentedToken(request).startsWith('pk_')) return null;
   return error('APIキーの確認・発行・削除は、ログインした画面の「個人設定 > APIの設定」から行ってください。', 403, 'SESSION_REQUIRED');
-}
-
-/** The session token a request presents: the session cookie, or a bearer / `apiKey` value that is not an API key. */
-export function sessionTokenFrom(request: Request): string {
-  const presented =
-    new URL(request.url).searchParams.get('apiKey') ||
-    request.headers.get('X-API-Key') ||
-    (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  return parseCookies(request).tasklog_session || (presented && !presented.startsWith('pk_') ? presented : '');
 }
 
 /** The live session of `userId` the request presents, or null when it signed in with an API key instead. */
@@ -240,26 +217,6 @@ export async function requestSession(
     .prepare("SELECT id, auth_method FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > datetime('now')")
     .bind(await sha256Hex(token), userId)
     .first<Pick<SessionRow, 'id' | 'auth_method'>>();
-}
-
-/**
- * The organization requires two-step verification and the request comes from a password session whose
- * user has not turned it on. API keys and SSO sessions are exempt.
- */
-export async function mfaSetupRequired(request: Request, db: D1Database, userId: number): Promise<boolean> {
-  const token = sessionTokenFrom(request);
-  if (!token) return false;
-  const row = await db
-    .prepare(
-      `SELECT u.mfa_enabled_at, o.require_mfa
-       FROM sessions s
-       JOIN users u ON u.id = s.user_id
-       JOIN org_settings o ON o.id = 1
-       WHERE s.token_hash = ? AND s.user_id = ? AND s.auth_method = 'password' AND s.expires_at > datetime('now')`
-    )
-    .bind(await sha256Hex(token), userId)
-    .first<{ mfa_enabled_at: string | null; require_mfa: number }>();
-  return !!row && !!row.require_mfa && !row.mfa_enabled_at;
 }
 
 export interface RequestGateResult {
@@ -277,9 +234,7 @@ export async function resolveRequestGate(
   env: Pick<Env, 'DB'>,
   { checkIp }: { checkIp: boolean }
 ): Promise<RequestGateResult> {
-  const url = new URL(request.url);
-  const bearer = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-  const apiKey = url.searchParams.get('apiKey') || request.headers.get('X-API-Key') || bearer;
+  const apiKey = presentedToken(request);
 
   if (apiKey && apiKey.startsWith('pk_')) {
     const now = nowSql();
@@ -305,7 +260,7 @@ export async function resolveRequestGate(
         .run();
       return { ipCheck, user, mfaSetupRequired: false };
     }
-    // Invalid `pk_*` key falls through to check a session token if present (matches authenticateRequest).
+    // Invalid `pk_*` key falls through to check a session token if present.
   }
 
   const rawToken = sessionTokenFrom(request);
@@ -347,33 +302,6 @@ export async function resolveRequestGate(
   };
   const mustSetUpMfa = row.auth_method === 'password' && !!row.require_mfa && !row.mfa_enabled_at;
   return { ipCheck, user, mfaSetupRequired: mustSetUpMfa };
-}
-
-export async function authenticateRequest(request: Request, env: Pick<Env, 'DB'>): Promise<AuthUser | null> {
-  const url = new URL(request.url);
-  const apiKey =
-    url.searchParams.get('apiKey') ||
-    request.headers.get('X-API-Key') ||
-    (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
-
-  if (apiKey && apiKey.startsWith('pk_')) {
-    const user = await authenticateApiKey(env.DB, apiKey);
-    if (user) return user;
-  }
-
-  const rawToken = sessionTokenFrom(request);
-  if (!rawToken) return null;
-
-  const tokenHash = await sha256Hex(rawToken);
-  const row = await env.DB.prepare(
-    `SELECT u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at
-     FROM sessions s
-     JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.status = 'active'`
-  )
-    .bind(tokenHash)
-    .first<AuthUser>();
-  return row || null;
 }
 
 /**

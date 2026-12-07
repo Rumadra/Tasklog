@@ -1,15 +1,5 @@
-import { api, esc, safeColor, ICONS, formatDateShort, type ApiData } from '../api.ts';
-import { renderActivityList, bindStarButtons, startFeedVisit } from './dashboard.ts';
-import { toggleAiDrawer } from './ai-panel.ts';
-
-const ACT_FILTER_LABELS: Record<string, string> = {
-  all: 'すべて',
-  issue: '課題のみ',
-  comment: 'コメントのみ',
-  wiki: 'Wikiのみ',
-  file: 'ファイルのみ',
-  git: 'Gitのみ',
-};
+import { api, bindStarButtons, esc, formatDateShort, ICONS, openAiDrawer, safeColor, type ApiData } from '../api.ts';
+import { ACT_FILTER_LABELS, bindActivityFilterMenu, renderActivityList, startFeedVisit } from './dashboard.ts';
 
 function renderBurndownSvg(burndown: ApiData): string {
   if (!burndown || !burndown.total) {
@@ -193,40 +183,14 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
       </div>
     `;
 
-    // Activity filter dropdown
-    container.querySelector<HTMLElement>('#ph-act-filter-btn')!.onclick = (e: MouseEvent) => {
-      e.stopPropagation();
-      const parent = (e.currentTarget as HTMLElement).parentElement!;
-      const existing = parent.querySelector('.dropdown-menu');
-      if (existing) {
-        existing.remove();
-        return;
-      }
-      const menu = document.createElement('div');
-      menu.className = 'dropdown-menu align-right';
-      menu.style.minWidth = '180px';
-      menu.innerHTML = `
-        <div class="dropdown-header"><span>更新フィルタ</span></div>
-        ${Object.entries(ACT_FILTER_LABELS)
-          .map(
-            ([k, lbl]) =>
-              `<div class="dropdown-item" data-act-f="${k}" style="${activityFilter === k ? 'font-weight:700;color:var(--link);' : ''}">${activityFilter === k ? `<span class="dd-icon">${ICONS.check}</span>` : ''}${esc(lbl)}</div>`
-          )
-          .join('')}
-      `;
-      parent.appendChild(menu);
-      menu.querySelectorAll<HTMLElement>('[data-act-f]').forEach((item) => {
-        item.onclick = () => {
-          activityFilter = item.dataset.actF!;
-          menu.remove();
-          load();
-        };
-      });
-    };
+    bindActivityFilterMenu(container.querySelector<HTMLElement>('#ph-act-filter-btn')!, activityFilter, (next) => {
+      activityFilter = next;
+      load();
+    });
 
     // AI quick prompts
     container.querySelectorAll<HTMLElement>('[data-ai-q]').forEach((btn) => {
-      btn.onclick = () => toggleAiDrawer(btn.dataset.aiQ);
+      btn.onclick = () => void openAiDrawer(btn.dataset.aiQ);
     });
 
     bindStarButtons(container);

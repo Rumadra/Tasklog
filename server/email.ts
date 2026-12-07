@@ -25,7 +25,7 @@ type MailOrgSettings = Pick<OrgSettingsRow, 'email_provider' | 'resend_api_key' 
  */
 const LOCAL_SENDER = 'Tasklog <noreply@tasklog.localhost>';
 
-export const VOID_EMAIL_SETUP_STEPS =
+const VOID_EMAIL_SETUP_STEPS =
   'void.config.ts に email: { from: "Tasklog <noreply@mail.example.com>" } のように自分の Cloudflare ゾーンの送信元を設定し、bun run deploy で表示されるメール設定を承認してください。任意の宛先に送るには Workers Paid と Email Sending の有効化が必要です（void email setup --platform cloudflare）。';
 
 const PROVIDER_SUMMARIES: Record<MailProvider, string> = {
@@ -133,7 +133,8 @@ export async function sendMail(
   if (!toEmail) return { skipped: true, reason: 'missing_recipient', detail: '送信先のメールアドレスがありません。' };
   const safeSubject = sanitizeHeader(subject);
 
-  const org = preloadedOrg === undefined ? await db.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>() : preloadedOrg;
+  const org =
+    preloadedOrg === undefined ? await db.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>() : preloadedOrg;
   const allowedDomains: string[] = safeJsonParse(org?.email_allowed_domains_json, []);
   const domain = toEmail.split('@')[1]?.toLowerCase() || '';
   if (allowedDomains.length > 0 && !allowedDomains.some((d) => d.toLowerCase() === domain)) {
@@ -299,7 +300,8 @@ export async function sendNotificationEmail(
   preloadedOrg?: OrgSettingsRow | null
 ): Promise<EmailSendResult> {
   if (!input.toEmail) return { skipped: true, reason: 'missing_recipient', detail: '送信先のメールアドレスがありません。' };
-  const org = preloadedOrg === undefined ? await db.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>() : preloadedOrg;
+  const org =
+    preloadedOrg === undefined ? await db.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>() : preloadedOrg;
   const { subject, text } = buildNotificationEmail(org, input);
   return sendMail(env, db, { toEmail: input.toEmail, subject, text }, org);
 }

@@ -1,4 +1,4 @@
-import { api, state, esc, toast, formatDateTime, ICONS } from '../api.ts';
+import { api, state, esc, toast, formatDateTime, optionsHtml, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
 
 function fileBadgeHtml(filename: string | null | undefined, isFolder: boolean): string {
@@ -162,7 +162,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
                   <div class="assignee-filter-wrap">
                     <select class="form-control" id="files-uploader-sel">
                       <option value=""></option>
-                      ${(meta?.members || []).map((m: ApiData) => `<option value="${m.id}" ${String(uploaderId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                      ${optionsHtml(meta?.members || [], uploaderId)}
                     </select>
                     <button type="button" class="btn-circle ${String(uploaderId) === String(state.user?.id) ? 'active' : ''}" id="files-uploader-me" title="自分が更新">${ICONS.me}</button>
                   </div>
@@ -239,11 +239,8 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
         const folders = items.filter((x: ApiData) => selectedIds.has(x.id) && x.is_folder).length;
         const note = folders > 0 ? `\nフォルダ ${folders} 件は中のファイルもすべて削除されます。` : '';
         if (!confirm(`選択中の ${selectedIds.size} 件を削除しますか？${note}`)) return;
-        let deleted = 0;
-        for (const id of selectedIds) {
-          const res = await api(`/api/attachments/${id}`, { method: 'DELETE' });
-          deleted += res.deleted;
-        }
+        const results = await Promise.all([...selectedIds].map((id) => api(`/api/attachments/${id}`, { method: 'DELETE' })));
+        const deleted = results.reduce((sum, r) => sum + Number(r.deleted || 0), 0);
         toast(`${deleted} 件を削除しました`);
         selectedIds.clear();
         load();

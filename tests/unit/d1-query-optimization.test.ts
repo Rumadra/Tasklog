@@ -40,8 +40,14 @@ describe('D1 query optimization & index plans', () => {
       )
       .run();
     sqlite.prepare("INSERT INTO projects (id, project_key, name, created_by) VALUES (1, 'OPT', 'Opt Project', 1)").run();
-    sqlite.prepare("INSERT INTO statuses (id, project_id, name, display_order, is_closed) VALUES (1, 1, '未対応', 1, 0), (2, 1, '完了', 2, 1)").run();
-    sqlite.prepare("INSERT INTO milestones (id, project_id, name, start_date, release_due_date) VALUES (1, 1, 'M1', '2026-12-01', '2026-12-31')").run();
+    sqlite
+      .prepare("INSERT INTO statuses (id, project_id, name, display_order, is_closed) VALUES (1, 1, '未対応', 1, 0), (2, 1, '完了', 2, 1)")
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO milestones (id, project_id, name, start_date, release_due_date) VALUES (1, 1, 'M1', '2026-12-01', '2026-12-31')"
+      )
+      .run();
     sqlite.prepare("INSERT INTO categories (id, project_id, name) VALUES (1, 1, 'Backend')").run();
 
     const insertIssue = sqlite.prepare(
@@ -73,14 +79,20 @@ describe('D1 query optimization & index plans', () => {
     sqlite.exec('ANALYZE;');
 
     const issuePlan = queryPlanDetails(sqlite, 'SELECT * FROM issues WHERE issue_key = UPPER(?)', 'opt-1');
-    assert.ok(issuePlan.some((d) => /USING INDEX sqlite_autoindex_issues_1/.test(d)), `Unexpected issue lookup plan: ${issuePlan.join(' | ')}`);
+    assert.ok(
+      issuePlan.some((d) => /USING INDEX sqlite_autoindex_issues_1/.test(d)),
+      `Unexpected issue lookup plan: ${issuePlan.join(' | ')}`
+    );
 
     const createdPlan = queryPlanDetails(
       sqlite,
       'SELECT COUNT(*) as c FROM issues i LEFT JOIN statuses st ON st.id = i.status_id WHERE COALESCE(st.is_closed, 0) = 0 AND i.created_by = ?',
       1
     );
-    assert.ok(createdPlan.some((d) => /idx_issues_created_by_status/.test(d)), `Unexpected createdCnt plan: ${createdPlan.join(' | ')}`);
+    assert.ok(
+      createdPlan.some((d) => /idx_issues_created_by_status/.test(d)),
+      `Unexpected createdCnt plan: ${createdPlan.join(' | ')}`
+    );
     assert.ok(!createdPlan.some((d) => /SCAN i\b|SCAN issues\b/.test(d)), `createdCnt scanned issues: ${createdPlan.join(' | ')}`);
 
     const watchingPlan = queryPlanDetails(
@@ -88,39 +100,63 @@ describe('D1 query optimization & index plans', () => {
       'SELECT COUNT(*) as c FROM issue_watchers w JOIN issues i ON i.id = w.issue_id LEFT JOIN statuses st ON st.id = i.status_id WHERE w.user_id = ? AND COALESCE(st.is_closed, 0) = 0',
       1
     );
-    assert.ok(watchingPlan.some((d) => /idx_issue_watchers_user/.test(d)), `Unexpected watchingCnt plan: ${watchingPlan.join(' | ')}`);
+    assert.ok(
+      watchingPlan.some((d) => /idx_issue_watchers_user/.test(d)),
+      `Unexpected watchingCnt plan: ${watchingPlan.join(' | ')}`
+    );
 
     const homeStatsPlan = queryPlanDetails(
       sqlite,
       'SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id',
       1
     );
-    assert.ok(homeStatsPlan.some((d) => /USING COVERING INDEX idx_issues_proj_stats/.test(d)), `Unexpected home stats plan: ${homeStatsPlan.join(' | ')}`);
+    assert.ok(
+      homeStatsPlan.some((d) => /USING COVERING INDEX idx_issues_proj_stats/.test(d)),
+      `Unexpected home stats plan: ${homeStatsPlan.join(' | ')}`
+    );
 
     const searchPagePlan = queryPlanDetails(
       sqlite,
       'SELECT i.id FROM issues i JOIN projects p ON p.id = i.project_id WHERE p.archived = 0 ORDER BY i.updated_at DESC, i.id DESC LIMIT 20 OFFSET 0'
     );
-    assert.ok(searchPagePlan.some((d) => /idx_issues_updated_id/.test(d)), `Unexpected search sort plan: ${searchPagePlan.join(' | ')}`);
-    assert.ok(!searchPagePlan.some((d) => /USE TEMP B-TREE FOR ORDER BY/.test(d)), `Search used temp B-tree: ${searchPagePlan.join(' | ')}`);
+    assert.ok(
+      searchPagePlan.some((d) => /idx_issues_updated_id/.test(d)),
+      `Unexpected search sort plan: ${searchPagePlan.join(' | ')}`
+    );
+    assert.ok(
+      !searchPagePlan.some((d) => /USE TEMP B-TREE FOR ORDER BY/.test(d)),
+      `Search used temp B-tree: ${searchPagePlan.join(' | ')}`
+    );
 
     const projListPagePlan = queryPlanDetails(
       sqlite,
       'SELECT i.id FROM issues i WHERE i.project_id = ? ORDER BY i.key_id DESC LIMIT 100 OFFSET 0',
       1
     );
-    assert.ok(projListPagePlan.some((d) => /idx_issues_project_key/.test(d)), `Unexpected project issues plan: ${projListPagePlan.join(' | ')}`);
-    assert.ok(!projListPagePlan.some((d) => /USE TEMP B-TREE FOR ORDER BY/.test(d)), `Project issues used temp B-tree: ${projListPagePlan.join(' | ')}`);
+    assert.ok(
+      projListPagePlan.some((d) => /idx_issues_project_key/.test(d)),
+      `Unexpected project issues plan: ${projListPagePlan.join(' | ')}`
+    );
+    assert.ok(
+      !projListPagePlan.some((d) => /USE TEMP B-TREE FOR ORDER BY/.test(d)),
+      `Project issues used temp B-tree: ${projListPagePlan.join(' | ')}`
+    );
 
     const auditPagePlan = queryPlanDetails(sqlite, 'SELECT * FROM audit_logs ORDER BY created_at DESC, id DESC LIMIT 50 OFFSET 0');
-    assert.ok(auditPagePlan.some((d) => /idx_audit_logs_created_id/.test(d)), `Unexpected audit plan: ${auditPagePlan.join(' | ')}`);
+    assert.ok(
+      auditPagePlan.some((d) => /idx_audit_logs_created_id/.test(d)),
+      `Unexpected audit plan: ${auditPagePlan.join(' | ')}`
+    );
     assert.ok(!auditPagePlan.some((d) => /USE TEMP B-TREE FOR ORDER BY/.test(d)), `Audit used temp B-tree: ${auditPagePlan.join(' | ')}`);
 
     const actorsPlan = queryPlanDetails(
       sqlite,
       'SELECT id, user_id, name FROM users u WHERE EXISTS (SELECT 1 FROM audit_logs a WHERE a.actor_id = u.id) ORDER BY u.name ASC'
     );
-    assert.ok(!actorsPlan.some((d) => /SCAN a\b|SCAN audit_logs\b/.test(d)), `Audit actors full-scanned audit_logs: ${actorsPlan.join(' | ')}`);
+    assert.ok(
+      !actorsPlan.some((d) => /SCAN a\b|SCAN audit_logs\b/.test(d)),
+      `Audit actors full-scanned audit_logs: ${actorsPlan.join(' | ')}`
+    );
 
     const ghEventsPlan = queryPlanDetails(
       sqlite,
@@ -128,7 +164,10 @@ describe('D1 query optimization & index plans', () => {
       1,
       'opt-1'
     );
-    assert.ok(!ghEventsPlan.some((d) => /SCAN ge\b|SCAN github_events\b/.test(d)), `Issue detail scanned github_events: ${ghEventsPlan.join(' | ')}`);
+    assert.ok(
+      !ghEventsPlan.some((d) => /SCAN ge\b|SCAN github_events\b/.test(d)),
+      `Issue detail scanned github_events: ${ghEventsPlan.join(' | ')}`
+    );
   });
 
   it('supports D1 batch() with mixed reads/writes and rolls back on failure', async () => {
@@ -162,7 +201,9 @@ describe('D1 query optimization & index plans', () => {
     const adminToken = 'session_admin_tok';
     const memberToken = 'session_member_tok';
     sqlite
-      .prepare("INSERT INTO sessions (token_hash, user_id, expires_at, auth_method) VALUES (?, 1, datetime('now', '+1 day'), 'password'), (?, 2, datetime('now', '+1 day'), 'password')")
+      .prepare(
+        "INSERT INTO sessions (token_hash, user_id, expires_at, auth_method) VALUES (?, 1, datetime('now', '+1 day'), 'password'), (?, 2, datetime('now', '+1 day'), 'password')"
+      )
       .run(await sha256Hex(adminToken), await sha256Hex(memberToken));
 
     sqlite.prepare("INSERT INTO projects (id, project_key, name, chart_enabled, created_by) VALUES (1, 'HOM', 'Home Proj', 1, 1)").run();
@@ -248,7 +289,14 @@ describe('D1 query optimization & index plans', () => {
     const ghPayload = {
       repository: { full_name: 'org/app' },
       ref: 'refs/heads/main',
-      commits: [{ id: 'abc123456789', message: 'refs HOM-2 update', url: 'https://github.com/org/app/commit/abc123456789', author: { name: 'Dev' } }],
+      commits: [
+        {
+          id: 'abc123456789',
+          message: 'refs HOM-2 update',
+          url: 'https://github.com/org/app/commit/abc123456789',
+          author: { name: 'Dev' },
+        },
+      ],
     };
     const ghBody = JSON.stringify(ghPayload);
     const key = await crypto.subtle.importKey('raw', new TextEncoder().encode('sec'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
@@ -300,7 +348,9 @@ describe('D1 query optimization & index plans', () => {
       )
       .run();
     sqlite.prepare('UPDATE projects SET archived = 1 WHERE id = 3').run();
-    sqlite.prepare('INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, \'admin\'), (1, 2, \'member\'), (2, 3, \'member\')').run();
+    sqlite
+      .prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (1, 1, 'admin'), (1, 2, 'member'), (2, 3, 'member')")
+      .run();
     sqlite
       .prepare(
         "INSERT INTO statuses (id, project_id, name, display_order, is_closed) VALUES (1, 1, '未対応', 1, 0), (2, 1, '空状態', 2, 0), (3, 1, '完了', 3, 1), (4, 2, '未対応', 1, 0)"
@@ -330,10 +380,24 @@ describe('D1 query optimization & index plans', () => {
       .run(today, yesterday, yesterday, tomorrow, yesterday, tomorrow);
 
     sqlite.prepare('INSERT INTO issue_watchers (issue_id, user_id) VALUES (1, 2), (2, 2), (5, 2)').run();
-    sqlite.prepare("INSERT INTO attachments (project_id, issue_id, filename, size_bytes) VALUES (1, 1, 'a.png', 100), (1, 1, 'b.png', 200)").run();
-    sqlite.prepare("INSERT INTO wikis (project_id, name, content, tags_json, created_by, updated_by) VALUES (1, 'Home', 'Hello world', '[\"doc\",\"spec\"]', 1, 1), (1, 'Alpha', 'Other', '[\"doc\"]', 1, 1)").run();
-    sqlite.prepare("INSERT INTO issue_relations (id, issue_id, related_issue_id, relation_type) VALUES (1, 1, 2, 'relates'), (2, 4, 1, 'blocks'), (3, 1, 1, 'relates')").run();
-    sqlite.prepare("INSERT INTO audit_logs (actor_id, actor_name, action, category, target, created_at) VALUES (2, '一般', 'x', 'issue', 'EQ1-1', '2026-12-06 00:00:00')").run();
+    sqlite
+      .prepare("INSERT INTO attachments (project_id, issue_id, filename, size_bytes) VALUES (1, 1, 'a.png', 100), (1, 1, 'b.png', 200)")
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO wikis (project_id, name, content, tags_json, created_by, updated_by) VALUES (1, 'Home', 'Hello world', '[\"doc\",\"spec\"]', 1, 1), (1, 'Alpha', 'Other', '[\"doc\"]', 1, 1)"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO issue_relations (id, issue_id, related_issue_id, relation_type) VALUES (1, 1, 2, 'relates'), (2, 4, 1, 'blocks'), (3, 1, 1, 'relates')"
+      )
+      .run();
+    sqlite
+      .prepare(
+        "INSERT INTO audit_logs (actor_id, actor_name, action, category, target, created_at) VALUES (2, '一般', 'x', 'issue', 'EQ1-1', '2026-12-06 00:00:00')"
+      )
+      .run();
 
     const adminKey = issueApiKey(sqlite, 1);
     const memberKey = issueApiKey(sqlite, 2);
@@ -455,10 +519,7 @@ describe('D1 query optimization & index plans', () => {
 
     // Self-relation deduplication: UNION ALL with r.issue_id != r.related_issue_id matches single-pass OR
     const det = await app.request('/api/issues/EQ1-1', { headers: { 'X-API-Key': adminKey } });
-    assert.deepEqual(
-      det.data.relations.map((r: { relation_id: number }) => r.relation_id).sort(),
-      [1, 2, 3]
-    );
+    assert.deepEqual(det.data.relations.map((r: { relation_id: number }) => r.relation_id).sort(), [1, 2, 3]);
 
     // Audit actors + logs
     const audit = await app.request('/api/org/audit-logs', { headers: { 'X-API-Key': adminKey } });

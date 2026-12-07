@@ -59,14 +59,16 @@ export async function handleInboundEmail(
 
   const localPart = toEmail.split('@')[0] || '';
   const candidateKey = (localPart.includes('+') ? localPart.split('+').pop()! : localPart).toUpperCase();
-  const project = await env.DB.prepare('SELECT * FROM projects WHERE project_key = UPPER(?)').bind(candidateKey).first<ProjectRow>();
+  const [projRes, senderRes] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM projects WHERE project_key = UPPER(?)').bind(candidateKey),
+    env.DB.prepare(
+      "SELECT id, user_id, email, name, role, avatar_color, avatar_url, created_at FROM users WHERE LOWER(email) = ? AND status = 'active'"
+    ).bind(fromEmail),
+  ]);
+  const project = projRes.results[0] as ProjectRow | undefined;
   if (!project) return { refused: 'unknown_project' };
 
-  const sender = await env.DB.prepare(
-    "SELECT id, user_id, email, name, role, avatar_color, avatar_url, created_at FROM users WHERE LOWER(email) = ? AND status = 'active'"
-  )
-    .bind(fromEmail)
-    .first<AuthUser>();
+  const sender = senderRes.results[0] as AuthUser | undefined;
   if (!sender) return { refused: 'unknown_sender' };
   if (!(await projectRole(env.DB, sender, project.id))) return { refused: 'not_a_member' };
   const now = nowSql();
@@ -75,47 +77,44 @@ export async function handleInboundEmail(
   const existing =
     subjectKeys.length === 0
       ? null
-      : (
+      : ((
           await env.DB.prepare('SELECT * FROM issues WHERE project_id = ? AND issue_key IN (SELECT UPPER(value) FROM json_each(?))')
             .bind(project.id, JSON.stringify(subjectKeys))
             .all<IssueRow>()
-        ).results.sort((a, b) => subjectKeys.indexOf(a.issue_key.toUpperCase()) - subjectKeys.indexOf(b.issue_key.toUpperCase()))[0] ?? null;
+        ).results.sort((a, b) => subjectKeys.indexOf(a.issue_key.toUpperCase()) - subjectKeys.indexOf(b.issue_key.toUpperCase()))[0] ??
+        null);
   if (existing) {
-      const content = `メール返信 (${fromEmail}):\n\n${bodyText}`;
-      const cmRes = await env.DB.prepare(
-        'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
-      )
-        .bind(existing.id, content, '[]', sender.id, now, now)
-        .run();
-      await recordActivity(env.DB, {
-        projectId: existing.project_id,
-        type: 3,
-        issueId: existing.id,
-        commentId: cmRes.meta.last_row_id,
-        content: { issue_key: existing.issue_key, summary: existing.summary, comment: content.slice(0, 140) },
-        userId: sender.id,
-      });
-      dispatchProjectWebhooks(env, ctx, {
-        projectId: existing.project_id,
-        event: 'issue.commented',
-        actor: sender,
-        payload: { issue_key: existing.issue_key, summary: existing.summary, comment: content },
-      });
-      return { accepted: 'comment', issueKey: existing.issue_key };
-    }
+    const content = `メール返信 (${fromEmail}):\n\n${bodyText}`;
+    const cmRes = await env.DB.prepare(
+      'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+      .bind(existing.id, content, '[]', sender.id, now, now)
+      .run();
+    await recordActivity(env.DB, {
+      projectId: existing.project_id,
+      type: 3,
+      issueId: existing.id,
+      commentId: cmRes.meta.last_row_id,
+      content: { issue_key: existing.issue_key, summary: existing.summary, comment: content.slice(0, 140) },
+      userId: sender.id,
+    });
+    dispatchProjectWebhooks(env, ctx, {
+      projectId: existing.project_id,
+      event: 'issue.commented',
+      actor: sender,
+      payload: { issue_key: existing.issue_key, summary: existing.summary, comment: content },
+    });
+    return { accepted: 'comment', issueKey: existing.issue_key };
+  }
 
-  const [defType, defSt] = await Promise.all([
-    env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1')
-      .bind(project.id)
-      .first<Pick<IssueTypeRow, 'id'>>(),
-    env.DB.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1')
-      .bind(project.id)
-      .first<Pick<StatusRow, 'id'>>(),
+  const [typeRes, stRes, seqRes] = await env.DB.batch([
+    env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id),
+    env.DB.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id),
+    env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq').bind(now, project.id),
   ]);
-  const seqRow = await env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq')
-    .bind(now, project.id)
-    .first<{ issue_seq: number }>();
-  const nextSeq = seqRow!.issue_seq;
+  const defType = typeRes.results[0] as Pick<IssueTypeRow, 'id'> | undefined;
+  const defSt = stRes.results[0] as Pick<StatusRow, 'id'> | undefined;
+  const nextSeq = (seqRes.results[0] as { issue_seq: number }).issue_seq;
   const issueKey = `${project.project_key}-${nextSeq}`;
   const desc = `送信元: ${fromEmail}\n\n${bodyText}`;
   const res = await env.DB.prepare(

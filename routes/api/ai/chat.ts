@@ -34,7 +34,6 @@ export const POST = defineHandler(async (c) => {
     .slice(-MAX_HISTORY)
     .map((m: { role: string; content: string }) => `${m.role === 'user' ? 'ユーザー' : 'AI'}: ${m.content.slice(0, 1000)}`);
 
-  const org = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
   let project: ProjectRow | null = null;
   if (projectKey) {
     project = await getProjectByKeyOrId(env.DB, projectKey);
@@ -44,22 +43,41 @@ export const POST = defineHandler(async (c) => {
   const visible = visibleProjects(user, 'i.project_id');
   const whereProj = project ? 'WHERE i.project_id = ?' : `WHERE ${visible.sql}`;
   const bindParams: number[] = project ? [project.id] : visible.params;
+  const visibleWikis = visibleProjects(user, 'w.project_id');
+  const visibleProjectsQuery = visibleProjects(user, 'p.id');
+
   // Open issues first via indexed `i.updated_at DESC` scan, then closed only if fewer than MAX_ISSUES open exist.
-  const openRes = await env.DB.prepare(
-    `SELECT i.issue_key, i.summary, i.due_date, i.start_date, i.priority_id,
-              p.project_key, p.name as project_name,
-              st.name as status_name, st.is_closed,
-              u.name as assignee_name
-       FROM issues i
-       JOIN projects p ON p.id = i.project_id
-       LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN users u ON u.id = i.assignee_id
-       ${whereProj} AND COALESCE(st.is_closed, 0) = 0
-       ORDER BY i.updated_at DESC LIMIT ${MAX_ISSUES}`
-  )
-    .bind(...bindParams)
-    .all<ChatContextIssue>();
-  const issues = [...openRes.results];
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
+    env.DB.prepare(
+      `SELECT i.issue_key, i.summary, i.due_date, i.start_date, i.priority_id,
+                p.project_key, p.name as project_name,
+                st.name as status_name, st.is_closed,
+                u.name as assignee_name
+         FROM issues i
+         JOIN projects p ON p.id = i.project_id
+         LEFT JOIN statuses st ON st.id = i.status_id
+         LEFT JOIN users u ON u.id = i.assignee_id
+         ${whereProj} AND COALESCE(st.is_closed, 0) = 0
+         ORDER BY i.updated_at DESC LIMIT ${MAX_ISSUES}`
+    ).bind(...bindParams),
+    env.DB.prepare(
+      `SELECT w.name, substr(w.content, 1, 400) AS content, p.project_key FROM wikis w JOIN projects p ON p.id = w.project_id
+         WHERE ${project ? 'w.project_id = ?' : visibleWikis.sql} AND p.wiki_enabled = 1
+         ORDER BY w.updated_at DESC LIMIT ${MAX_WIKIS}`
+    ).bind(...(project ? [project.id] : visibleWikis.params)),
+  ];
+  if (!project) {
+    stmts.push(
+      env.DB.prepare(`SELECT p.project_key FROM projects p WHERE ${visibleProjectsQuery.sql}`).bind(...visibleProjectsQuery.params)
+    );
+  }
+  const batchRes = await env.DB.batch(stmts);
+  const org = (batchRes[0].results[0] as OrgSettingsRow | undefined) ?? null;
+  const issues = [...(batchRes[1].results as ChatContextIssue[])];
+  const wikis = batchRes[2].results as (Pick<WikiRow, 'name' | 'content'> & { project_key: string })[];
+  const allowedProjectKeys = project ? [project.project_key] : (batchRes[3].results as { project_key: string }[]).map((r) => r.project_key);
+
   if (issues.length < MAX_ISSUES) {
     const rem = MAX_ISSUES - issues.length;
     const closedRes = await env.DB.prepare(
@@ -78,14 +96,6 @@ export const POST = defineHandler(async (c) => {
       .all<ChatContextIssue>();
     issues.push(...closedRes.results);
   }
-  const visibleWikis = visibleProjects(user, 'w.project_id');
-  const { results: wikis } = await env.DB.prepare(
-    `SELECT w.name, substr(w.content, 1, 400) AS content, p.project_key FROM wikis w JOIN projects p ON p.id = w.project_id
-       WHERE ${project ? 'w.project_id = ?' : visibleWikis.sql} AND p.wiki_enabled = 1
-       ORDER BY w.updated_at DESC LIMIT ${MAX_WIKIS}`
-  )
-    .bind(...(project ? [project.id] : visibleWikis.params))
-    .all<Pick<WikiRow, 'name' | 'content'> & { project_key: string }>();
 
   const issueLines = issues
     .map(
@@ -95,15 +105,6 @@ export const POST = defineHandler(async (c) => {
     .join('\n');
   const wikiLines = wikis.map((w) => `## ${w.project_key} / ${w.name}\n${w.content}`).join('\n\n');
   const today = new Date().toISOString().slice(0, 10);
-
-  const visibleProjectsQuery = visibleProjects(user, 'p.id');
-  const allowedProjectKeys = project
-    ? [project.project_key]
-    : (
-        await env.DB.prepare(`SELECT p.project_key FROM projects p WHERE ${visibleProjectsQuery.sql}`)
-          .bind(...visibleProjectsQuery.params)
-          .all<{ project_key: string }>()
-      ).results.map((r) => r.project_key);
 
   const llm = await callCloudflareOrExternalLLM(
     env,

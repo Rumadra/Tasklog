@@ -13,9 +13,10 @@ import {
   formatDateTime,
   isOverdue,
   flameIconHtml,
+  optionsHtml,
+  toggleAnchoredMenu,
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderMarkdown } from '../markdown.ts';
 
 interface IssueFilter {
   [key: string]: string | number;
@@ -97,7 +98,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     }
     panel.innerHTML = `<div class="issue-slideover"><div class="empty-state">読み込み中...</div></div>`;
     try {
-      const data = await api(`/api/issues/${encodeURIComponent(issueKey)}`);
+      const [data, { renderMarkdown }] = await Promise.all([api(`/api/issues/${encodeURIComponent(issueKey)}`), import('../markdown.ts')]);
       const i = data.issue;
       panel.innerHTML = `
         <div class="issue-slideover">
@@ -114,7 +115,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex items-center gap-2 mb-3" style="flex-wrap:wrap;">
             <select class="form-control" id="slide-status-sel" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
-              ${meta.statuses.map((s: ApiData) => `<option value="${s.id}" ${s.id === i.status_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
+              ${optionsHtml(meta.statuses, i.status_id)}
             </select>
             <span class="text-xs text-muted">担当: <strong>${esc(i.assignee_name || '未設定')}</strong></span>
             ${i.due_date ? `<span class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</span>` : ''}
@@ -191,7 +192,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             <label class="form-label">状態</label>
             <select class="form-control" name="status_id">
               <option value="__keep__">変更しない</option>
-              ${meta.statuses.map((s: ApiData) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}
+              ${optionsHtml(meta.statuses)}
             </select>
           </div>
           <div class="form-group">
@@ -199,7 +200,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             <select class="form-control" name="assignee_id">
               <option value="__keep__">変更しない</option>
               <option value="">未設定にする</option>
-              ${meta.members.map((m: ApiData) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+              ${optionsHtml(meta.members)}
             </select>
           </div>
           <div class="form-group">
@@ -207,14 +208,14 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             <select class="form-control" name="milestone_id">
               <option value="__keep__">変更しない</option>
               <option value="">未設定にする</option>
-              ${meta.milestones.map((m: ApiData) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+              ${optionsHtml(meta.milestones)}
             </select>
           </div>
           <div class="form-group">
             <label class="form-label">優先度</label>
             <select class="form-control" name="priority_id">
               <option value="__keep__">変更しない</option>
-              ${state.priorities.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}
+              ${optionsHtml(state.priorities)}
             </select>
           </div>
           <div class="modal-footer" style="padding:12px 0 0;border:none;justify-content:space-between;">
@@ -267,15 +268,15 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           <p class="text-sm text-muted" style="margin-top:0;">1行につき1件の課題件名を入力してください（最大100件）。</p>
           <div class="flex gap-2 mb-3">
             <select class="form-control" name="issue_type_id" style="width:150px;">
-              ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+              ${optionsHtml(meta.issueTypes)}
             </select>
             <select class="form-control" name="assignee_id" style="flex:1;">
               <option value="">担当者: 未設定</option>
-              ${meta.members.map((m: ApiData) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+              ${optionsHtml(meta.members)}
             </select>
             <select class="form-control" name="milestone_id" style="flex:1;">
               <option value="">マイルストーン: なし</option>
-              ${meta.milestones.map((m: ApiData) => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}
+              ${optionsHtml(meta.milestones)}
             </select>
           </div>
           <textarea class="form-control" name="lines" required autofocus style="min-height:170px;" placeholder="例:\nログイン画面のレスポンシブ修正\nAPIエラーハンドリングの統一\nE2Eテストの追加"></textarea>
@@ -443,24 +444,15 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           <div class="issues-filter-grid">
             <div class="filter-field">
               <label for="f-type">種別</label>
-              <select class="form-control" id="f-type">
-                <option value=""></option>
-                ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}" ${String(filter.issueTypeId) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
-              </select>
+              <select class="form-control" id="f-type"><option value=""></option>${optionsHtml(meta.issueTypes, filter.issueTypeId)}</select>
             </div>
             <div class="filter-field">
               <label for="f-cat">カテゴリー</label>
-              <select class="form-control" id="f-cat">
-                <option value=""></option>
-                ${meta.categories.map((c: ApiData) => `<option value="${c.id}" ${String(filter.categoryId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-              </select>
+              <select class="form-control" id="f-cat"><option value=""></option>${optionsHtml(meta.categories, filter.categoryId)}</select>
             </div>
             <div class="filter-field">
               <label for="f-ms">マイルストーン</label>
-              <select class="form-control" id="f-ms">
-                <option value=""></option>
-                ${meta.milestones.map((m: ApiData) => `<option value="${m.id}" ${String(filter.milestoneId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-              </select>
+              <select class="form-control" id="f-ms"><option value=""></option>${optionsHtml(meta.milestones, filter.milestoneId)}</select>
             </div>
             <div class="filter-field">
               <label for="f-assignee">担当者</label>
@@ -468,7 +460,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                 <select class="form-control" id="f-assignee">
                   <option value=""></option>
                   <option value="unassigned" ${filter.assigneeId === 'unassigned' ? 'selected' : ''}>未設定</option>
-                  ${meta.members.map((m: ApiData) => `<option value="${m.id}" ${String(filter.assigneeId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                  ${optionsHtml(meta.members, filter.assigneeId)}
                 </select>
                 <button type="button" class="btn-circle ${String(filter.assigneeId) === String(state.user?.id) ? 'active' : ''}" id="f-assignee-me" title="自分が担当">${ICONS.me}</button>
               </div>
@@ -484,17 +476,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
               ? `<div class="issues-filter-grid" style="margin-top:10px;">
                   <div class="filter-field">
                     <label for="f-priority">優先度</label>
-                    <select class="form-control" id="f-priority">
-                      <option value=""></option>
-                      ${state.priorities.map((p) => `<option value="${p.id}" ${String(filter.priorityId) === String(p.id) ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}
-                    </select>
+                    <select class="form-control" id="f-priority"><option value=""></option>${optionsHtml(state.priorities, filter.priorityId)}</select>
                   </div>
                   <div class="filter-field">
                     <label for="f-creator">登録者</label>
-                    <select class="form-control" id="f-creator">
-                      <option value=""></option>
-                      ${meta.members.map((m: ApiData) => `<option value="${m.id}" ${String(filter.creatorId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-                    </select>
+                    <select class="form-control" id="f-creator"><option value=""></option>${optionsHtml(meta.members, filter.creatorId)}</select>
                   </div>
                   <div class="filter-field">
                     <label for="f-due-from">期限日 (From)</label>
@@ -673,13 +659,6 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
 
     // Column display settings dropdown
     container.querySelector<HTMLElement>('#open-col-settings')!.onclick = (e: MouseEvent) => {
-      e.stopPropagation();
-      const host = (e.currentTarget as HTMLElement).parentElement!;
-      const ex = host.querySelector('.dropdown-menu');
-      if (ex) {
-        ex.remove();
-        return;
-      }
       const colNames = {
         category: 'カテゴリー',
         priority: '優先度',
@@ -689,11 +668,9 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         due_date: '期限日',
         updated: '更新日',
       };
-      const menu = document.createElement('div');
-      menu.className = 'dropdown-menu align-right';
-      menu.style.minWidth = '200px';
-      menu.innerHTML = `
-        <div class="dropdown-header"><span>表示する列</span></div>
+      const menu = toggleAnchoredMenu(
+        e,
+        `<div class="dropdown-header"><span>表示する列</span></div>
         ${Object.entries(colNames)
           .map(
             ([k, lbl]) => `
@@ -702,9 +679,10 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </label>
         `
           )
-          .join('')}
-      `;
-      host.appendChild(menu);
+          .join('')}`,
+        '200px'
+      );
+      if (!menu) return;
       menu.onclick = (ev) => ev.stopPropagation();
       menu.querySelectorAll<HTMLInputElement>('[data-col-toggle]').forEach((cb) => {
         cb.onchange = () => {
@@ -717,22 +695,13 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
 
     // More menu (CSV Export / JSON Export)
     container.querySelector<HTMLElement>('#open-issues-more')!.onclick = (e: MouseEvent) => {
-      e.stopPropagation();
-      const host = (e.currentTarget as HTMLElement).parentElement!;
-      const ex = host.querySelector('.dropdown-menu');
-      if (ex) {
-        ex.remove();
-        return;
-      }
-      const menu = document.createElement('div');
-      menu.className = 'dropdown-menu align-right';
-      menu.style.minWidth = '210px';
-      menu.innerHTML = `
-        <div class="dropdown-header"><span>出力・エクスポート</span></div>
+      toggleAnchoredMenu(
+        e,
+        `<div class="dropdown-header"><span>出力・エクスポート</span></div>
         <a href="/api/projects/${encodeURIComponent(projectKey)}/issues?${qsAll}&format=csv" class="dropdown-item"><span class="dd-icon">${ICONS.file}</span>CSVファイル出力</a>
-        <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="dropdown-item"><span class="dd-icon">${ICONS.package}</span>プロジェクトJSON出力</a>
-      `;
-      host.appendChild(menu);
+        <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="dropdown-item"><span class="dd-icon">${ICONS.package}</span>プロジェクトJSON出力</a>`,
+        '210px'
+      );
     };
 
     // Sort buttons

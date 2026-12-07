@@ -2,10 +2,10 @@ import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { RESOLUTIONS } from '#server/db.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
-import { checkCustomFields, parentIssueError, PRIORITY_MAP } from '#server/issues.ts';
+import { checkCustomFields, PRIORITY_MAP } from '#server/issues.ts';
 import type { CustomFieldValues } from '#server/issues.ts';
 import { requireProject } from '#server/projects.ts';
-import type { CategoryRow, CustomFieldRow, IssueRow, IssueTypeRow, MilestoneRow, ProjectRow, StatusRow, UserRow } from '#server/types.ts';
+import type { CategoryRow, CustomFieldRow, IssueTypeRow, MilestoneRow, ProjectRow, StatusRow, UserRow } from '#server/types.ts';
 
 function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -97,29 +97,28 @@ export const POST = defineHandler(async (c) => {
   if (col.summary === -1) return error('CSVに「件名」または「Summary」列が必要です', 400);
 
   const db = env.DB;
-  const [types, statuses, categories, milestones, members, customFields] = await Promise.all([
-    db
-      .prepare('SELECT id, name FROM issue_types WHERE project_id = ? ORDER BY display_order')
-      .bind(project.id)
-      .all<Pick<IssueTypeRow, 'id' | 'name'>>(),
-    db
-      .prepare('SELECT id, name FROM statuses WHERE project_id = ? ORDER BY display_order')
-      .bind(project.id)
-      .all<Pick<StatusRow, 'id' | 'name'>>(),
-    db.prepare('SELECT id, name FROM categories WHERE project_id = ?').bind(project.id).all<Pick<CategoryRow, 'id' | 'name'>>(),
-    db.prepare('SELECT id, name FROM milestones WHERE project_id = ?').bind(project.id).all<Pick<MilestoneRow, 'id' | 'name'>>(),
+  const [types, statuses, categories, milestones, members, customFields] = await db.batch([
+    db.prepare('SELECT id, name FROM issue_types WHERE project_id = ? ORDER BY display_order').bind(project.id),
+    db.prepare('SELECT id, name FROM statuses WHERE project_id = ? ORDER BY display_order').bind(project.id),
+    db.prepare('SELECT id, name FROM categories WHERE project_id = ?').bind(project.id),
+    db.prepare('SELECT id, name FROM milestones WHERE project_id = ?').bind(project.id),
     db
       .prepare('SELECT u.id, u.name, u.user_id FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?')
-      .bind(project.id)
-      .all<Pick<UserRow, 'id' | 'name' | 'user_id'>>(),
-    db.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order, id').bind(project.id).all<CustomFieldRow>(),
+      .bind(project.id),
+    db.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order, id').bind(project.id),
   ]);
+  const typeRows = types.results as Pick<IssueTypeRow, 'id' | 'name'>[];
+  const statusRows = statuses.results as Pick<StatusRow, 'id' | 'name'>[];
+  const categoryRows = categories.results as Pick<CategoryRow, 'id' | 'name'>[];
+  const milestoneRows = milestones.results as Pick<MilestoneRow, 'id' | 'name'>[];
+  const memberRows = members.results as Pick<UserRow, 'id' | 'name' | 'user_id'>[];
+  const cfRows = customFields.results as CustomFieldRow[];
   const byName = <T extends { id: number; name: string }>(list: T[]) => new Map(list.map((x) => [x.name, x.id]));
-  const typeIds = byName(types.results);
-  const statusIds = byName(statuses.results);
-  const categoryIds = byName(categories.results);
-  const milestoneIds = byName(milestones.results);
-  const memberIds = new Map(members.results.flatMap((m) => [[m.name, m.id] as const, [m.user_id, m.id] as const]));
+  const typeIds = byName(typeRows);
+  const statusIds = byName(statusRows);
+  const categoryIds = byName(categoryRows);
+  const milestoneIds = byName(milestoneRows);
+  const memberIds = new Map(memberRows.flatMap((m) => [[m.name, m.id] as const, [m.user_id, m.id] as const]));
   const priorityIds = new Map([
     ...Object.entries(PRIORITY_MAP).map(([id, name]) => [name, Number(id)] as const),
     ['High', 2],
@@ -127,7 +126,7 @@ export const POST = defineHandler(async (c) => {
     ['Low', 4],
   ]);
   const resolutionIds = new Map(RESOLUTIONS.map((r) => [r.name, r.id]));
-  const fieldColumns = customFields.results.map((f) => ({ field: f, at: header.indexOf(f.name) })).filter((f) => f.at !== -1);
+  const fieldColumns = cfRows.map((f) => ({ field: f, at: header.indexOf(f.name) })).filter((f) => f.at !== -1);
 
   // Values that cannot be used are left empty and reported once per column and value.
   const unmatched = new Map<string, number>();
@@ -170,7 +169,7 @@ export const POST = defineHandler(async (c) => {
     if (!summary) continue;
     const input: Record<string, string> = {};
     for (const f of fieldColumns) input[String(f.field.id)] = r[f.at] || '';
-    const fields = checkCustomFields(customFields.results, input, {});
+    const fields = checkCustomFields(cfRows, input, {});
     if (fields.error !== null) {
       skipped.push(`${i + 2}行目「${summary}」: ${fields.error}`);
       continue;
@@ -180,10 +179,10 @@ export const POST = defineHandler(async (c) => {
       oldKey: pick(r, col.key),
       parentKey: pick(r, col.parent),
       values: [
-        lookup(r, col.type, typeIds, '種別') ?? types.results.at(0)?.id ?? null,
+        lookup(r, col.type, typeIds, '種別') ?? typeRows.at(0)?.id ?? null,
         summary,
         col.description === -1 ? '' : r[col.description] || '',
-        lookup(r, col.status, statusIds, '状態') ?? statuses.results.at(0)?.id ?? null,
+        lookup(r, col.status, statusIds, '状態') ?? statusRows.at(0)?.id ?? null,
         lookup(r, col.priority, priorityIds, '優先度') ?? 3,
         lookup(r, col.resolution, resolutionIds, '完了理由'),
         lookup(r, col.assignee, memberIds, '担当者'),
@@ -207,39 +206,55 @@ export const POST = defineHandler(async (c) => {
       .bind(prepared.length, now, project.id)
       .first<Pick<ProjectRow, 'issue_seq'>>();
     let seq = reserved!.issue_seq - prepared.length;
-    for (const row of prepared) {
-      seq++;
-      const res = await db
-        .prepare(
-          `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
-             assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
-             created_by, updated_by, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(project.id, seq, `${project.project_key}-${seq}`, ...row.values, user.id, user.id, now, now)
-        .run();
-      row.id = res.meta.last_row_id;
+    const insertRes = await db.batch(
+      prepared.map((row) => {
+        seq++;
+        return db
+          .prepare(
+            `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
+               assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+               created_by, updated_by, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(project.id, seq, `${project.project_key}-${seq}`, ...row.values, user.id, user.id, now, now);
+      })
+    );
+    prepared.forEach((row, idx) => {
+      row.id = insertRes[idx].meta.last_row_id;
       if (row.oldKey) newIds.set(row.oldKey, row.id);
-    }
+    });
   }
 
   // A parent named by the CSV's own key column, or an issue already in the project.
   const parentProblems: string[] = [];
+  const unresolvedKeys = [...new Set(prepared.map((r) => r.parentKey).filter((k) => k && !newIds.has(k)))];
+  const existingParents = new Map<string, number>();
+  if (unresolvedKeys.length > 0 && project.subtasking_enabled) {
+    const { results } = await db
+      .prepare('SELECT id, issue_key FROM issues WHERE project_id = ? AND issue_key IN (SELECT value FROM json_each(?))')
+      .bind(project.id, JSON.stringify(unresolvedKeys))
+      .all<{ id: number; issue_key: string }>();
+    for (const r of results) existingParents.set(r.issue_key, r.id);
+  }
+  const parentUpdates: D1PreparedStatement[] = [];
   for (const row of prepared) {
     if (!row.parentKey) continue;
-    const existing = await db
-      .prepare('SELECT id FROM issues WHERE project_id = ? AND issue_key = ?')
-      .bind(project.id, row.parentKey)
-      .first<Pick<IssueRow, 'id'>>();
-    const parentId = newIds.get(row.parentKey) ?? existing?.id;
-    const problem =
-      parentId === undefined ? '親課題がこのプロジェクトにありません' : await parentIssueError(db, project.id, parentId, row.id);
-    if (problem !== null || parentId === undefined) {
-      parentProblems.push(`親課題「${row.parentKey}」を設定できませんでした: ${problem}`);
+    if (!project.subtasking_enabled) {
+      parentProblems.push(`親課題「${row.parentKey}」を設定できませんでした: このプロジェクトでは親子課題を使用しない設定になっています`);
       continue;
     }
-    await db.prepare('UPDATE issues SET parent_issue_id = ? WHERE id = ?').bind(parentId, row.id).run();
+    const parentId = newIds.get(row.parentKey) ?? existingParents.get(row.parentKey);
+    if (parentId === undefined) {
+      parentProblems.push(`親課題「${row.parentKey}」を設定できませんでした: 親課題がこのプロジェクトにありません`);
+      continue;
+    }
+    if (parentId === row.id) {
+      parentProblems.push(`親課題「${row.parentKey}」を設定できませんでした: この課題自身やその子課題は親課題にできません`);
+      continue;
+    }
+    parentUpdates.push(db.prepare('UPDATE issues SET parent_issue_id = ? WHERE id = ?').bind(parentId, row.id));
   }
+  if (parentUpdates.length > 0) await db.batch(parentUpdates);
 
   const read = new Set([...Object.values(col), ...fieldColumns.map((f) => f.at)]);
   const ignoredColumns = header.filter((h, i) => h && !read.has(i));

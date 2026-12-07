@@ -154,7 +154,7 @@ export async function recordActivity(
   return res.meta.last_row_id || null;
 }
 
-export async function notifyUsers(
+async function notifyUsers(
   db: D1Database,
   {
     userIds = [],

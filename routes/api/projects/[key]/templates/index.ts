@@ -31,20 +31,29 @@ export const POST = defineHandler(async (c) => {
   const name = String(body.name || '').trim();
   if (!name) return error('テンプレート名を入力してください', 400);
   const assigneeId = body.default_assignee_id ? Number(body.default_assignee_id) : null;
-  if (assigneeId !== null) {
-    const member = await env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?')
-      .bind(project.id, assigneeId)
-      .first();
-    if (!member) return error('担当者にはプロジェクトの参加ユーザーを指定してください', 400);
-  }
   const issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
-  if (issueTypeId !== null) {
-    const owned = await env.DB.prepare('SELECT 1 FROM issue_types WHERE id = ? AND project_id = ?').bind(issueTypeId, project.id).first();
-    if (!owned) return error('種別にはこのプロジェクトのものを指定してください', 400);
+  const checks: { stmt: D1PreparedStatement; message: string }[] = [];
+  if (assigneeId !== null) {
+    checks.push({
+      stmt: env.DB.prepare('SELECT 1 FROM project_members WHERE project_id = ? AND user_id = ?').bind(project.id, assigneeId),
+      message: '担当者にはプロジェクトの参加ユーザーを指定してください',
+    });
   }
-  const res = await env.DB.prepare(
+  if (issueTypeId !== null) {
+    checks.push({
+      stmt: env.DB.prepare('SELECT 1 FROM issue_types WHERE id = ? AND project_id = ?').bind(issueTypeId, project.id),
+      message: '種別にはこのプロジェクトのものを指定してください',
+    });
+  }
+  if (checks.length > 0) {
+    const checkRes = await env.DB.batch(checks.map((ch) => ch.stmt));
+    const bad = checkRes.findIndex((r) => r.results.length === 0);
+    if (bad !== -1) return error(checks[bad].message, 400);
+  }
+  const created = await env.DB.prepare(
     `INSERT INTO issue_templates (project_id, issue_type_id, name, summary_template, description_template, default_priority_id, default_assignee_id)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     RETURNING *`
   )
     .bind(
       project.id,
@@ -55,7 +64,6 @@ export const POST = defineHandler(async (c) => {
       body.default_priority_id ? Number(body.default_priority_id) : 3,
       assigneeId
     )
-    .run();
-  const created = await env.DB.prepare('SELECT * FROM issue_templates WHERE id = ?').bind(res.meta.last_row_id).first<IssueTemplateRow>();
+    .first<IssueTemplateRow>();
   return json({ template: created }, 201);
 });

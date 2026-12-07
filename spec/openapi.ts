@@ -2,9 +2,9 @@
 import { GROUPS, OPERATIONS } from './operations.ts';
 import type { Field, Fields, Operation } from './types.ts';
 
-export const API_TITLE = 'Tasklog API';
+const API_TITLE = 'Tasklog API';
 
-export const API_DESCRIPTION = [
+const API_DESCRIPTION = [
   'Tasklog の REST API です。画面が使っている API と同じもので、API キーを付ければ外部のプログラムからも呼び出せます。',
   '',
   'API キーは画面右上のメニュー「個人設定・APIキー」で確認・再発行できます。次のいずれかの方法で送ります。',
@@ -64,8 +64,8 @@ function describe(op: Operation): Record<string, unknown> {
       default: { description: 'エラー', content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } },
     },
   };
-  if (op.description) described.description = op.description;
-  if (op.access === 'admin') described.description = `${op.description ?? ''}${op.description ? ' ' : ''}管理者権限が必要。`;
+  const desc = [op.description, op.access === 'admin' ? '管理者権限が必要。' : ''].filter(Boolean).join(' ');
+  if (desc) described.description = desc;
   const requestBody = requestBodyOf(op);
   if (requestBody) described.requestBody = requestBody;
   if (op.cli) described['x-tasklog-cli'] = `tasklog ${op.cli}`;

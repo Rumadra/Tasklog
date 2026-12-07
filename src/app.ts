@@ -16,29 +16,15 @@ import {
   isSpaceAdmin,
   canManageProject,
   forbiddenHtml,
+  openAiDrawer,
+  clearAiIfLoaded,
   type ApiData,
   type ApiError,
 } from './api.ts';
-import { renderDashboard, openNewProjectModal } from './views/dashboard.ts';
-import { renderProjectHome } from './views/project-home.ts';
-import { renderIssueForm } from './views/issue-form.ts';
-import { renderIssuesList } from './views/issues.ts';
-import { renderIssueDetail } from './views/issue-detail.ts';
-import { renderIssueSearch } from './views/search.ts';
-import { renderBoard } from './views/board.ts';
-import { renderGantt } from './views/gantt.ts';
-import { renderDocuments } from './views/documents.ts';
-import { renderWiki } from './views/wiki.ts';
-import { renderFiles } from './views/files.ts';
-import { renderGit } from './views/git.ts';
-import { renderProjectSettings, renderSpaceSettings } from './views/settings.ts';
-import { renderOrgSettings } from './views/org-settings.ts';
-import { toggleAiDrawer, clearAiConversations } from './views/ai-panel.ts';
-import { renderMfaEnrolment } from './views/account-security.ts';
-import { ssoErrorNotice } from './views/sso-error.ts';
 
 const appEl = document.getElementById('app')!;
 let openDropdownId: string | null = null;
+let navSeq = 0;
 /** The organization's minimum password length, from the bootstrap payload. */
 let passwordMinLength = 8;
 /** The organization requires two-step verification and this session has not set it up yet. */
@@ -54,9 +40,15 @@ const AUTH_BRAND = `
     <h1>Tasklog</h1>
   </div>`;
 
-function renderAuthScreen(initialNotice = '') {
+async function renderAuthScreen(initialNotice = '') {
+  const seq = navSeq;
   let mode = state.needsSetup ? 'register' : 'login';
-  let notice = initialNotice || ssoErrorNotice(location.search);
+  let notice = initialNotice;
+  if (!notice && new URLSearchParams(location.search).has('sso_error')) {
+    const { ssoErrorNotice } = await import('./views/sso-error.ts');
+    if (seq !== navSeq) return;
+    notice = ssoErrorNotice(location.search);
+  }
   const canRegister = state.needsSetup || (!!state.space?.allow_signup && !ssoEnforced);
 
   function draw() {
@@ -308,14 +300,15 @@ async function signOut() {
   state.currentProject = null;
   state.pendingUsers = 0;
   state.unreadNotifications = 0;
-  clearAiConversations();
+  await clearAiIfLoaded();
   mfaSetupRequired = false;
   closeDropdowns();
-  renderAuthScreen();
+  await renderAuthScreen();
 }
 
 /** Shown instead of the app while the organization requires two-step verification this user has not set up. */
-function renderForcedMfaSetup() {
+async function renderForcedMfaSetup() {
+  const seq = navSeq;
   appEl.innerHTML = `
     <div class="auth-page">
       <div class="auth-card auth-card-wide">
@@ -331,11 +324,14 @@ function renderForcedMfaSetup() {
     </div>
   `;
   appEl.querySelector<HTMLElement>('#forced-mfa-logout')!.onclick = signOut;
-  renderMfaEnrolment(appEl.querySelector<HTMLElement>('#forced-mfa-enrolment')!, () => bootstrap());
+  const { renderMfaEnrolment } = await import('./views/account-security.ts');
+  if (seq !== navSeq) return;
+  await renderMfaEnrolment(appEl.querySelector<HTMLElement>('#forced-mfa-enrolment')!, () => bootstrap());
 }
 
 /** The page an invite link opens: the invited person sets a password and joins. */
 async function renderInviteScreen() {
+  const seq = navSeq;
   const token = new URLSearchParams(location.search).get('token') || '';
   let invitee: { name: string; email: string } | null = null;
   let problem = '';
@@ -344,13 +340,11 @@ async function renderInviteScreen() {
   } catch (err) {
     problem = (err as ApiError).message;
   }
+  if (seq !== navSeq) return;
   appEl.innerHTML = `
     <div class="auth-page">
       <div class="auth-card">
-        <div class="auth-brand">
-          <div class="auth-brand-icon">T</div>
-          <h1>Tasklog</h1>
-        </div>
+        ${AUTH_BRAND}
         <h2 style="font-size:16px;margin:0 0 10px;">Tasklogに参加</h2>
         ${
           invitee
@@ -691,9 +685,9 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
   }
 
   // AI Assistant triggers
-  appEl.querySelector<HTMLElement>('#nav-ai-btn')!.onclick = () => toggleAiDrawer();
+  appEl.querySelector<HTMLElement>('#nav-ai-btn')!.onclick = () => void openAiDrawer();
   const sideAiBtn = appEl.querySelector<HTMLElement>('#sidebar-ai-btn');
-  if (sideAiBtn) sideAiBtn.onclick = () => toggleAiDrawer();
+  if (sideAiBtn) sideAiBtn.onclick = () => void openAiDrawer();
 
   // Help modal
   appEl.querySelector<HTMLElement>('#nav-help-btn')!.onclick = () => openHelpShortcutsModal();
@@ -937,8 +931,9 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
     );
     const newProjectItem = menu.querySelector<HTMLElement>('#qa-new-proj');
     if (newProjectItem)
-      newProjectItem.onclick = () => {
+      newProjectItem.onclick = async () => {
         closeDropdowns();
+        const { openNewProjectModal } = await import('./views/dashboard.ts');
         openNewProjectModal((p) => navigate(`/projects/${p.project_key}`));
       };
   };
@@ -998,7 +993,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                   <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="dropdown-item" style="flex-direction:column;align-items:flex-start;gap:3px;">
                     <div class="flex items-center justify-between" style="width:100%;">
                       <strong style="color:#00836b;font-size:12px;">${esc(i.issue_key)}</strong>
-                      <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span>
+                      <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
                     </div>
                     <div style="font-size:12px;color:#222;">${esc(i.summary)}</div>
                     ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}
@@ -1131,7 +1126,21 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
   return appEl.querySelector<HTMLElement>('#page-content')!;
 }
 
+const PROJECT_LOADERS: Record<string, (content: HTMLElement, projKey: string, extra: string | null) => Promise<void>> = {
+  home: async (c, k) => (await import('./views/project-home.ts')).renderProjectHome(c, k),
+  add: async (c, k) => (await import('./views/issue-form.ts')).renderIssueForm(c, k, null),
+  edit: async (c, k, extra) => (await import('./views/issue-form.ts')).renderIssueForm(c, k, extra),
+  issues: async (c, k) => (await import('./views/issues.ts')).renderIssuesList(c, k),
+  board: async (c, k) => (await import('./views/board.ts')).renderBoard(c, k),
+  gantt: async (c, k) => (await import('./views/gantt.ts')).renderGantt(c, k),
+  docs: async (c, k) => (await import('./views/documents.ts')).renderDocuments(c, k),
+  wiki: async (c, k) => (await import('./views/wiki.ts')).renderWiki(c, k),
+  files: async (c, k) => (await import('./views/files.ts')).renderFiles(c, k),
+  git: async (c, k) => (await import('./views/git.ts')).renderGit(c, k),
+};
+
 async function route() {
+  const seq = ++navSeq;
   closeDropdowns();
   if (location.pathname === '/invite') {
     await renderInviteScreen();
@@ -1142,12 +1151,12 @@ async function route() {
     return;
   }
   if (!state.user) {
-    renderAuthScreen();
+    await renderAuthScreen();
     return;
   }
   if (mfaSetupRequired) {
     // Navigating while enrolment is on screen must not start it over with a new secret.
-    if (!appEl.querySelector('#forced-mfa-enrolment')) renderForcedMfaSetup();
+    if (!appEl.querySelector('#forced-mfa-enrolment')) await renderForcedMfaSetup();
     return;
   }
 
@@ -1159,8 +1168,11 @@ async function route() {
     if (path === '/' || path === '/dashboard') {
       state.currentProject = null;
       state.projectMeta = null;
+      const { renderDashboard } = await import('./views/dashboard.ts');
+      if (seq !== navSeq) return;
       const content = buildShell(null, null);
       await renderDashboard(content);
+      if (seq !== navSeq) return;
       if (isSpaceAdmin() && state.pendingUsers) {
         content.insertAdjacentHTML(
           'afterbegin',
@@ -1174,10 +1186,12 @@ async function route() {
     if (path === '/gantt') {
       state.currentProject = null;
       state.projectMeta = null;
-      if (state.projects.length === 0) {
-        const res = await api('/api/projects');
-        state.projects = res.projects || [];
-      }
+      const [projRes, { renderGantt }] = await Promise.all([
+        state.projects.length === 0 ? api('/api/projects') : Promise.resolve(null),
+        import('./views/gantt.ts'),
+      ]);
+      if (seq !== navSeq) return;
+      if (projRes) state.projects = projRes.projects || [];
       const content = buildShell(null, null, { spaceSubnav: 'gantt' });
       await renderGantt(content, null);
       return;
@@ -1187,6 +1201,8 @@ async function route() {
     if (path === '/space-settings') {
       state.currentProject = null;
       state.projectMeta = null;
+      const { renderSpaceSettings } = await import('./views/settings.ts');
+      if (seq !== navSeq) return;
       const content = buildShell(null, null, { spaceSubnav: sp.get('tab') === 'users' ? 'members' : 'space-settings', flush: true });
       await renderSpaceSettings(content, sp.get('tab') || 'space');
       return;
@@ -1201,6 +1217,8 @@ async function route() {
         content.innerHTML = forbiddenHtml('組織管理はスペース管理者のみ利用できます。');
         return;
       }
+      const { renderOrgSettings } = await import('./views/org-settings.ts');
+      if (seq !== navSeq) return;
       await renderOrgSettings(content, sp.get('section') || 'profile');
       return;
     }
@@ -1209,6 +1227,8 @@ async function route() {
     if (path === '/search') {
       state.currentProject = null;
       state.projectMeta = null;
+      const { renderIssueSearch } = await import('./views/search.ts');
+      if (seq !== navSeq) return;
       const content = buildShell(null, null, { spaceSubnav: 'search' });
       await renderIssueSearch(content);
       return;
@@ -1219,7 +1239,11 @@ async function route() {
     if (viewMatch) {
       const issueKey = decodeURIComponent(viewMatch[1]);
       const projKey = issueKey.split('-')[0];
-      const meta = await api(`/api/projects/${encodeURIComponent(projKey)}`);
+      const [meta, { renderIssueDetail }] = await Promise.all([
+        api(`/api/projects/${encodeURIComponent(projKey)}`),
+        import('./views/issue-detail.ts'),
+      ]);
+      if (seq !== navSeq) return;
       state.projectMeta = meta;
       state.currentProject = meta.project;
       const content = buildShell(meta, 'issues');
@@ -1234,6 +1258,7 @@ async function route() {
       const section = projMatch[2] || 'home';
       const extra = projMatch[3] ? decodeURIComponent(projMatch[3]) : null;
       const meta = await api(`/api/projects/${encodeURIComponent(projKey)}`);
+      if (seq !== navSeq) return;
       state.projectMeta = meta;
       state.currentProject = meta.project;
 
@@ -1250,25 +1275,16 @@ async function route() {
         git: 'git',
         settings: 'settings',
       };
-      const isFlush = section === 'settings';
-      const content = buildShell(meta, sidebarMap[section] || 'home', { flush: isFlush });
+      const content = buildShell(meta, sidebarMap[section] || 'home', { flush: section === 'settings' });
 
       const disabledFeature = { gantt: 'chart', wiki: 'wiki', files: 'files', git: 'git' }[section];
       if (disabledFeature && meta.project[`${disabledFeature}_enabled`] === 0) {
         content.innerHTML = forbiddenHtml('この機能はプロジェクト設定で使用しない設定になっています。');
-      } else if (section === 'home') await renderProjectHome(content, projKey);
-      else if (section === 'add') await renderIssueForm(content, projKey, null);
-      else if (section === 'edit' && extra) await renderIssueForm(content, projKey, extra);
-      else if (section === 'issues') await renderIssuesList(content, projKey);
-      else if (section === 'board') await renderBoard(content, projKey);
-      else if (section === 'gantt') await renderGantt(content, projKey);
-      else if (section === 'docs') await renderDocuments(content, projKey);
-      else if (section === 'wiki') await renderWiki(content, projKey);
-      else if (section === 'files') await renderFiles(content, projKey);
-      else if (section === 'git') await renderGit(content, projKey);
-      else if (section === 'settings' && !canManageProject(meta.project)) {
+      } else if (section === 'settings' && !canManageProject(meta.project)) {
         content.innerHTML = forbiddenHtml('プロジェクト設定はプロジェクト管理者のみ変更できます。');
       } else if (section === 'settings') {
+        const { renderProjectSettings } = await import('./views/settings.ts');
+        if (seq !== navSeq) return;
         await renderProjectSettings(
           content,
           projKey,
@@ -1283,12 +1299,16 @@ async function route() {
           },
           sp.get('tab') || 'general'
         );
-      } else await renderProjectHome(content, projKey);
+      } else {
+        const effective = section === 'edit' && !extra ? 'home' : section in PROJECT_LOADERS ? section : 'home';
+        await PROJECT_LOADERS[effective](content, projKey, extra);
+      }
       return;
     }
 
     navigate('/');
   } catch (err) {
+    if (seq !== navSeq) return;
     toast((err as ApiError).message || 'ページの読み込みに失敗しました', 'error');
     const content = appEl.querySelector<HTMLElement>('#page-content') || appEl;
     content.innerHTML = `<div class="card"><div class="empty-state">${esc((err as ApiError).message)}</div></div>`;

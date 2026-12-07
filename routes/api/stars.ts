@@ -28,9 +28,10 @@ export const POST = defineHandler(async (c) => {
   if (!target || (target.project_id !== null && !(await projectRole(env.DB, user, target.project_id)))) {
     return error('スターを付ける対象が見つかりません', 404);
   }
-  await env.DB.prepare('INSERT INTO stars (target_type, target_id, user_id) VALUES (?, ?, ?)').bind(targetType, targetId, user.id).run();
-  const cnt = await env.DB.prepare('SELECT COUNT(*) as c FROM stars WHERE target_type = ? AND target_id = ?')
-    .bind(targetType, targetId)
-    .first<{ c: number }>();
+  const [, cntRes] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO stars (target_type, target_id, user_id) VALUES (?, ?, ?)').bind(targetType, targetId, user.id),
+    env.DB.prepare('SELECT COUNT(*) as c FROM stars WHERE target_type = ? AND target_id = ?').bind(targetType, targetId),
+  ]);
+  const cnt = cntRes.results[0] as { c: number } | undefined;
   return json({ count: cnt?.c || 0 }, 201);
 });

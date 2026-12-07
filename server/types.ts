@@ -12,6 +12,7 @@ declare global {
 declare module 'void' {
   interface CloudContextVariables {
     currentUser: AuthUser | null;
+    mfaSetupRequired: boolean | undefined;
   }
 }
 

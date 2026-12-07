@@ -111,38 +111,33 @@ const SSO_REQUIRED_FIELDS = {
 } as const;
 
 /** The settings as the organization screen reads them. Credentials are reported only as set or not. */
-function orgView(row: OrgSettingsRow) {
+function orgView({
+  id: _id,
+  allowed_ips_json,
+  email_allowed_domains_json,
+  sso_client_secret,
+  scim_token_hash,
+  resend_api_key,
+  ai_api_key,
+  ...rest
+}: OrgSettingsRow) {
   return {
-    ip_restriction_enabled: row.ip_restriction_enabled,
-    allowed_ips: safeJsonParse(row.allowed_ips_json, []),
-    require_mfa: row.require_mfa,
-    session_timeout_days: row.session_timeout_days,
-    password_min_length: row.password_min_length,
-    sso_enabled: row.sso_enabled,
-    sso_enforce: row.sso_enforce,
-    sso_provider_name: row.sso_provider_name || '',
-    sso_issuer: row.sso_issuer || '',
-    sso_login_url: row.sso_login_url || '',
-    sso_token_url: row.sso_token_url || '',
-    sso_userinfo_url: row.sso_userinfo_url || '',
-    sso_client_id: row.sso_client_id || '',
-    has_sso_client_secret: !!row.sso_client_secret,
-    scim_enabled: row.scim_enabled,
-    has_scim_token: !!row.scim_token_hash,
-    scim_token_prefix: row.scim_token_prefix || '',
-    email_provider: row.email_provider,
-    has_resend_api_key: !!row.resend_api_key,
-    resend_from: row.resend_from,
-    email_restrict_content: row.email_restrict_content,
-    email_hide_issue_body: row.email_hide_issue_body,
-    email_hide_comment_body: row.email_hide_comment_body,
-    email_allowed_domains: safeJsonParse(row.email_allowed_domains_json, []),
-    ai_enabled: row.ai_enabled,
-    ai_provider: row.ai_provider,
-    ai_api_url: row.ai_api_url || '',
-    ai_model: row.ai_model || '',
-    has_ai_api_key: !!row.ai_api_key,
-    updated_at: row.updated_at,
+    ...rest,
+    sso_provider_name: rest.sso_provider_name || '',
+    sso_issuer: rest.sso_issuer || '',
+    sso_login_url: rest.sso_login_url || '',
+    sso_token_url: rest.sso_token_url || '',
+    sso_userinfo_url: rest.sso_userinfo_url || '',
+    sso_client_id: rest.sso_client_id || '',
+    scim_token_prefix: rest.scim_token_prefix || '',
+    ai_api_url: rest.ai_api_url || '',
+    ai_model: rest.ai_model || '',
+    allowed_ips: safeJsonParse(allowed_ips_json, []),
+    email_allowed_domains: safeJsonParse(email_allowed_domains_json, []),
+    has_sso_client_secret: !!sso_client_secret,
+    has_scim_token: !!scim_token_hash,
+    has_resend_api_key: !!resend_api_key,
+    has_ai_api_key: !!ai_api_key,
   };
 }
 
@@ -204,10 +199,15 @@ export const PATCH = defineHandler(async (c) => {
   }
   if (updates.size > 0) {
     const columns = [...updates.keys()];
-    await env.DB.prepare(`UPDATE org_settings SET ${columns.map((col) => `${col} = ?`).join(', ')}, updated_at = ? WHERE id = 1`)
-      .bind(...updates.values(), nowSql())
-      .run();
+    const [, selRes] = await env.DB.batch([
+      env.DB.prepare(`UPDATE org_settings SET ${columns.map((col) => `${col} = ?`).join(', ')}, updated_at = ? WHERE id = 1`).bind(
+        ...updates.values(),
+        nowSql()
+      ),
+      env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
+    ]);
     await recordAuditLog(env.DB, { user, action: '組織設定を更新', category: 'org', target: columns.join(', '), request });
+    return json({ org: orgView((selRes.results[0] as OrgSettingsRow | undefined) ?? row) });
   }
-  return json({ org: orgView((await loadOrg(env.DB)) ?? row) });
+  return json({ org: orgView(row) });
 });

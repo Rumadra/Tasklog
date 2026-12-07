@@ -1,7 +1,8 @@
 import { defineHandler } from 'void';
 import { notifyAdminsOfPendingSignup } from '#server/account-email.ts';
 import { recordAuditLog } from '#server/audit.ts';
-import { accountPolicy, hashPassword, createSession, passwordPolicyError, ssoRequiredError } from '#server/auth.ts';
+import { accountPolicyFromOrg, hashPassword, createSession, ssoRequiredError } from '#server/auth.ts';
+import type { PolicyOrgRow } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { AVATAR_COLORS, validEmail } from '#server/users.ts';
@@ -24,22 +25,30 @@ export const POST = defineHandler(async (c) => {
     return error('メールアドレスと氏名を入力してください', 400);
   }
   if (!validEmail(email)) return error('メールアドレスの形式が正しくありません', 400);
-  const weakPassword = await passwordPolicyError(env.DB, password);
-  if (weakPassword) return weakPassword;
 
-  const countRow = await env.DB.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>();
-  const isFirst = (countRow?.cnt || 0) === 0;
-  const space = await env.DB.prepare('SELECT allow_signup FROM space_settings WHERE id = 1').first<
-    Pick<SpaceSettingsRow, 'allow_signup'>
-  >();
+  const [orgRes, countRes, spaceRes, existsRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT password_min_length, session_timeout_days, require_mfa,
+              sso_enabled, sso_enforce, sso_issuer, sso_login_url, sso_token_url, sso_client_id
+         FROM org_settings WHERE id = 1`
+    ),
+    env.DB.prepare('SELECT COUNT(*) as cnt FROM users'),
+    env.DB.prepare('SELECT allow_signup FROM space_settings WHERE id = 1'),
+    env.DB.prepare('SELECT id FROM users WHERE email = ? OR user_id = ?').bind(email, rawUserId),
+  ]);
+
+  const policy = accountPolicyFromOrg(orgRes.results[0] as PolicyOrgRow | undefined);
+  if (password.length < policy.passwordMinLength) {
+    return error(`パスワードは${policy.passwordMinLength}文字以上で入力してください`, 400, 'PASSWORD_TOO_SHORT');
+  }
+  const isFirst = ((countRes.results[0] as { cnt: number } | undefined)?.cnt || 0) === 0;
+  const space = spaceRes.results[0] as Pick<SpaceSettingsRow, 'allow_signup'> | undefined;
   if (!isFirst && !space?.allow_signup) {
     return error('現在新規ユーザー登録は無効になっています', 403);
   }
   // A self-registered account signs in with its password, which enforced SSO refuses to everyone but admins.
-  if (!isFirst && (await accountPolicy(env.DB)).ssoEnforced) return ssoRequiredError();
-
-  const exists = await env.DB.prepare('SELECT id FROM users WHERE email = ? OR user_id = ?').bind(email, rawUserId).first();
-  if (exists) {
+  if (!isFirst && policy.ssoEnforced) return ssoRequiredError();
+  if (existsRes.results.length > 0) {
     return error('そのメールアドレスまたはユーザーIDは既に登録されています', 409);
   }
 
@@ -49,14 +58,15 @@ export const POST = defineHandler(async (c) => {
   const role = isFirst ? 'admin' : 'member';
   const status = isFirst ? 'active' : 'pending';
 
-  const res = await env.DB.prepare(
+  const created = (await env.DB.prepare(
     `INSERT INTO users (user_id, email, name, password_hash, role, status, avatar_color)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+     RETURNING id, user_id, email, name, role, avatar_color, avatar_url, created_at`
   )
     .bind(rawUserId, email, name, pwHash, role, status, avatarColor)
-    .run();
+    .first<AuthUser>())!;
 
-  const newUserId = res.meta.last_row_id;
+  const newUserId = created.id;
   await recordAuditLog(env.DB, {
     user: { id: newUserId, name, email },
     action: isFirst ? '初期管理者を登録' : 'ユーザー登録を申請',
@@ -69,11 +79,6 @@ export const POST = defineHandler(async (c) => {
     return json({ pending: true, message: '登録を受け付けました。スペース管理者が承認するとログインできます。' }, 202);
   }
   const session = await createSession(env.DB, newUserId);
-  const created = await env.DB.prepare(
-    'SELECT id, user_id, email, name, role, avatar_color, avatar_url, created_at FROM users WHERE id = ?'
-  )
-    .bind(newUserId)
-    .first<AuthUser>();
 
   return json({ user: created, token: session.token }, 201, { 'Set-Cookie': session.cookie });
 });

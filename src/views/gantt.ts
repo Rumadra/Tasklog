@@ -1,6 +1,18 @@
-import { api, state, esc, safeColor, toast, openModal, avatarHtml, ICONS, formatDateShort, isOverdue, flameIconHtml } from '../api.ts';
+import {
+  api,
+  state,
+  esc,
+  safeColor,
+  toast,
+  openModal,
+  avatarHtml,
+  ICONS,
+  formatDateShort,
+  isOverdue,
+  flameIconHtml,
+  optionsHtml,
+} from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderMarkdown } from '../markdown.ts';
 
 function parseYmd(s: unknown): Date | null {
   if (!s) return null;
@@ -66,7 +78,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     }
     host.innerHTML = `<div class="issue-slideover"><div class="empty-state">読み込み中...</div></div>`;
     try {
-      const data = await api(`/api/issues/${encodeURIComponent(issueKey)}`);
+      const [data, { renderMarkdown }] = await Promise.all([api(`/api/issues/${encodeURIComponent(issueKey)}`), import('../markdown.ts')]);
       const i = data.issue;
       host.innerHTML = `
         <div class="issue-slideover" style="width:380px;">
@@ -106,7 +118,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                     (i: ApiData) => `<tr>
                     <td style="white-space:nowrap;"><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="font-weight:700;">${esc(i.issue_key)}</a></td>
                     <td><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="color:#222;">${esc(i.summary)}</a></td>
-                    <td><span class="pill pill-status" style="min-width:68px;background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span></td>
+                    <td><span class="pill pill-status" style="min-width:68px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span></td>
                   </tr>`
                   )
                   .join('')}
@@ -273,7 +285,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:var(--link);font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
             </span>
             <span style="width:28px;flex-shrink:0;display:flex;justify-content:center;">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
-            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;background:${esc(iss.status_color || '#ed8077')}">${esc(iss.status_name || '')}</span>
+            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;background:${safeColor(iss.status_color, '#ed8077')}">${esc(iss.status_name || '')}</span>
             <span style="width:16px;flex-shrink:0;text-align:center;">${overdue ? flameIconHtml() : ''}</span>
           </div>
         `;
@@ -309,10 +321,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               ? `<div class="issues-filter-grid mb-2" style="grid-template-columns:repeat(5, minmax(120px, 1fr));">
                   <div class="filter-field">
                     <label>種別</label>
-                    <select class="form-control" id="g-type">
-                      <option value=""></option>
-                      ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}" ${String(issueTypeId) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
-                    </select>
+                    <select class="form-control" id="g-type"><option value=""></option>${optionsHtml(meta.issueTypes, issueTypeId)}</select>
                   </div>
                   <div class="filter-field">
                     <label>状態</label>
@@ -323,25 +332,16 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                   </div>
                   <div class="filter-field">
                     <label>カテゴリー</label>
-                    <select class="form-control" id="g-cat">
-                      <option value=""></option>
-                      ${meta.categories.map((c: ApiData) => `<option value="${c.id}" ${String(categoryId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
-                    </select>
+                    <select class="form-control" id="g-cat"><option value=""></option>${optionsHtml(meta.categories, categoryId)}</select>
                   </div>
                   <div class="filter-field">
                     <label>マイルストーン</label>
-                    <select class="form-control" id="g-ms">
-                      <option value=""></option>
-                      ${meta.milestones.map((m: ApiData) => `<option value="${m.id}" ${String(milestoneId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-                    </select>
+                    <select class="form-control" id="g-ms"><option value=""></option>${optionsHtml(meta.milestones, milestoneId)}</select>
                   </div>
                   <div class="filter-field">
                     <label>担当者</label>
                     <div class="assignee-filter-wrap">
-                      <select class="form-control" id="g-assignee">
-                        <option value=""></option>
-                        ${meta.members.map((m: ApiData) => `<option value="${m.id}" ${String(assigneeId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
-                      </select>
+                      <select class="form-control" id="g-assignee"><option value=""></option>${optionsHtml(meta.members, assigneeId)}</select>
                       <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" title="自分が担当">${ICONS.me}</button>
                     </div>
                   </div>

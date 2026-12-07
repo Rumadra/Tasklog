@@ -118,34 +118,31 @@ export const GET = defineHandler(async (c) => {
   const countFrom = needsStatusInFilter ? 'FROM issues i LEFT JOIN statuses st ON st.id = i.status_id' : 'FROM issues i';
 
   if (isCsv) {
-    const csvRes = await env.DB.prepare(
-      `SELECT i.*, p.project_key,
-              st.name as status_name, st.color as status_color, st.is_closed,
-              it.name as issue_type_name, it.color as issue_type_color,
-              u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
-              cu.name as creator_name,
-              c.name as category_name,
-              m.name as milestone_name,
-              0 as child_count, 0 as child_closed_count, 0 as comment_count, 0 as attachment_count, 0 as star_count
-         FROM issues i
-         JOIN projects p ON p.id = i.project_id
-         LEFT JOIN statuses st ON st.id = i.status_id
-         LEFT JOIN issue_types it ON it.id = i.issue_type_id
-         LEFT JOIN users u ON u.id = i.assignee_id
-         LEFT JOIN users cu ON cu.id = i.created_by
-         LEFT JOIN categories c ON c.id = i.category_id
-         LEFT JOIN milestones m ON m.id = i.milestone_id
-         WHERE ${where.join(' AND ')}
-         ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
-    )
-      .bind(...params)
-      .all<IssueListItem>();
-    const issues = csvRes.results;
-    const { results: customFields } = await env.DB.prepare(
-      'SELECT id, name FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC'
-    )
-      .bind(project.id)
-      .all<Pick<CustomFieldRow, 'id' | 'name'>>();
+    const [csvRes, cfRes] = await env.DB.batch([
+      env.DB.prepare(
+        `SELECT i.*, p.project_key,
+                st.name as status_name, st.color as status_color, st.is_closed,
+                it.name as issue_type_name, it.color as issue_type_color,
+                u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
+                cu.name as creator_name,
+                c.name as category_name,
+                m.name as milestone_name,
+                0 as child_count, 0 as child_closed_count, 0 as comment_count, 0 as attachment_count, 0 as star_count
+           FROM issues i
+           JOIN projects p ON p.id = i.project_id
+           LEFT JOIN statuses st ON st.id = i.status_id
+           LEFT JOIN issue_types it ON it.id = i.issue_type_id
+           LEFT JOIN users u ON u.id = i.assignee_id
+           LEFT JOIN users cu ON cu.id = i.created_by
+           LEFT JOIN categories c ON c.id = i.category_id
+           LEFT JOIN milestones m ON m.id = i.milestone_id
+           WHERE ${where.join(' AND ')}
+           ORDER BY ${sortCol} ${orderDir}, i.key_id DESC`
+      ).bind(...params),
+      env.DB.prepare('SELECT id, name FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id),
+    ]);
+    const issues = csvRes.results as IssueListItem[];
+    const customFields = cfRes.results as Pick<CustomFieldRow, 'id' | 'name'>[];
     const headers = [
       'キー',
       '種別',

@@ -15,7 +15,7 @@ export interface LlmOutcome {
 const AI_UNCONFIGURED_MESSAGE =
   'AIバックエンドが未設定です。Cloudflare Workers にデプロイして Workers AI ([ai] binding = "AI") を有効化するか、「組織設定 > AIアシスタント」で OpenAI 互換 API の API キーを設定してください。';
 
-export const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
+const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
 
 /** What the AI features read. Workers AI is bound only where Void can reach Cloudflare, so local runs and tests have none. */
 type AiEnv = Pick<Env, 'WORKERS_AI_MODEL' | 'AI_SEARCH'> & { AI?: Env['AI'] };
@@ -49,13 +49,7 @@ function chunkProjectKey(chunk: AiJson): string {
   return '';
 }
 
-async function callWorkersAi(
-  ai: Env['AI'],
-  env: AiEnv,
-  systemPrompt: string,
-  userPrompt: string,
-  rag?: AiRagContext
-): Promise<LlmOutcome> {
+async function callWorkersAi(ai: Env['AI'], env: AiEnv, systemPrompt: string, userPrompt: string, rag?: AiRagContext): Promise<LlmOutcome> {
   const model = env.WORKERS_AI_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
   let ragSnippets = '';
   const query = rag ? rag.query.trim() : '';
@@ -65,9 +59,7 @@ async function callWorkersAi(
       const searchRes = await env.AI_SEARCH.search({
         messages: [{ role: 'user', content: query.slice(0, 500) }],
       });
-      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter((chunk: AiJson) =>
-        allowed.has(chunkProjectKey(chunk))
-      );
+      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter((chunk: AiJson) => allowed.has(chunkProjectKey(chunk)));
       if (chunks.length > 0) {
         ragSnippets =
           '\n\n[Cloudflare AI Search 関連ナレッジ]\n' +

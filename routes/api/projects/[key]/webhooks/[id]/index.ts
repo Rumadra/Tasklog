@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { projectFallback, requireProjectAdmin } from '#server/projects.ts';
+import { deleteProjectResource, projectFallback, requireProjectAdmin } from '#server/projects.ts';
 import { isValidHttpUrl } from '#server/project-webhooks.ts';
 import { parseWebhookEvents } from '#server/webhooks.ts';
 import type { ProjectWebhookRow } from '#server/types.ts';
@@ -44,16 +44,6 @@ export const PATCH = defineHandler(async (c) => {
 });
 
 export const DELETE = defineHandler(async (c) => {
-  const id = digitsParam(c, 'id');
-  // Only digits name a webhook; anything else is an unknown path under the project.
-  if (id === null) return projectFallback(c);
-  const { env } = apiContext(c);
-  const { denied, project } = await requireProjectAdmin(c);
-  if (denied) return denied;
-  const whId = Number(id);
-  // Id 0 is not an id, and this method needs one.
-  if (!whId) return apiNotFound(c);
-
-  await env.DB.prepare('DELETE FROM project_webhooks WHERE id = ? AND project_id = ?').bind(whId, project.id).run();
-  return json({ ok: true });
+  if (digitsParam(c, 'id') === null) return projectFallback(c);
+  return deleteProjectResource(c, await requireProjectAdmin(c), 'project_webhooks', { checkZeroId: true });
 });

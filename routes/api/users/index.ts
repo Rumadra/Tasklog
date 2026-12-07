@@ -54,7 +54,10 @@ export const POST = defineHandler(async (c) => {
   if (exists) return error('既に登録されているユーザーです', 409);
 
   const pwHash = await hashPassword(password);
-  const color = body.avatar_color === undefined || body.avatar_color === '' ? AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)] : String(body.avatar_color).trim();
+  const color =
+    body.avatar_color === undefined || body.avatar_color === ''
+      ? AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)]
+      : String(body.avatar_color).trim();
   if (!isValidHexColor(color)) return error('アイコン色は #RRGGBB 形式で指定してください', 400);
   const res = await env.DB.prepare('INSERT INTO users (user_id, email, name, password_hash, role, avatar_color) VALUES (?, ?, ?, ?, ?, ?)')
     .bind(uid, email, name, pwHash, role, color)

@@ -103,9 +103,7 @@ const PROJECT_SETTINGS = {
 const isId = (value: unknown): boolean => typeof value === 'number' || /^\d+$/.test(String(value).trim());
 const normalize = (value: unknown): string => String(value).trim().toLowerCase();
 
-interface Resolver {
-  resolve(lookup: Lookup, value: unknown): Promise<number>;
-}
+type Resolver = (lookup: Lookup, value: unknown) => Promise<number>;
 
 /** Looks names up on the server. What it fetches is kept for the one call it serves. */
 function createResolver(transport: Transport, values: ReadonlyMap<string, unknown>): Resolver {
@@ -160,15 +158,13 @@ function createResolver(transport: Transport, values: ReadonlyMap<string, unknow
     return found.id;
   }
 
-  return {
-    async resolve(lookup, value) {
-      if (isId(value)) return Number(value);
-      if (lookup === 'priority') return fromStaticNames(PRIORITY_IDS, '優先度', value);
-      if (lookup === 'resolution') return fromStaticNames(RESOLUTION_IDS, '完了理由', value);
-      if (lookup === 'user') return findUser(value);
-      if (lookup === 'issue') return (await get(transport, `/api/issues/${encodeURIComponent(String(value).trim())}`)).issue.id;
-      return fromProject(lookup, value);
-    },
+  return async (lookup, value) => {
+    if (isId(value)) return Number(value);
+    if (lookup === 'priority') return fromStaticNames(PRIORITY_IDS, '優先度', value);
+    if (lookup === 'resolution') return fromStaticNames(RESOLUTION_IDS, '完了理由', value);
+    if (lookup === 'user') return findUser(value);
+    if (lookup === 'issue') return (await get(transport, `/api/issues/${encodeURIComponent(String(value).trim())}`)).issue.id;
+    return fromProject(lookup, value);
   };
 }
 
@@ -230,7 +226,7 @@ function coerce(value: unknown, field: Field, name: string): unknown {
 /** Resolves names to ids. The result keeps the shape of the field: a list, comma-separated text, or one id. */
 async function lookUp(value: unknown, field: Field, lookup: Lookup, resolver: Resolver): Promise<unknown> {
   const one = async (item: unknown): Promise<string | number> =>
-    field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver.resolve(lookup, item);
+    field.keep?.includes(String(item).trim()) ? String(item).trim() : resolver(lookup, item);
   if (field.type === 'integer[]') return Promise.all(splitList(value).map(one));
   if (field.type === 'string') return (await Promise.all(splitList(value).map(one))).join(',');
   return one(value);

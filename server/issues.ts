@@ -21,7 +21,7 @@ import type {
 } from './types.ts';
 
 export const PRIORITY_MAP: Record<number, string> = Object.fromEntries(PRIORITIES.map((p) => [p.id, p.name]));
-const RESOLUTION_MAP: Record<number, string> = Object.fromEntries(RESOLUTIONS.map((r) => [r.id, r.name]));
+export const RESOLUTION_MAP: Record<number, string> = Object.fromEntries(RESOLUTIONS.map((r) => [r.id, r.name]));
 
 interface ChangeLogEntry {
   field: keyof IssueRow;
@@ -106,15 +106,13 @@ export async function parentIssueError(
   parentId: number,
   childId: number | null
 ): Promise<string | null> {
-  const project = await db
-    .prepare('SELECT subtasking_enabled FROM projects WHERE id = ?')
-    .bind(projectId)
-    .first<Pick<ProjectRow, 'subtasking_enabled'>>();
+  const [projRes, parentRes] = await db.batch([
+    db.prepare('SELECT subtasking_enabled FROM projects WHERE id = ?').bind(projectId),
+    db.prepare('SELECT id, project_id, parent_issue_id FROM issues WHERE id = ?').bind(parentId),
+  ]);
+  const project = projRes.results[0] as Pick<ProjectRow, 'subtasking_enabled'> | undefined;
   if (!project?.subtasking_enabled) return 'このプロジェクトでは親子課題を使用しない設定になっています';
-  const parent = await db
-    .prepare('SELECT id, project_id, parent_issue_id FROM issues WHERE id = ?')
-    .bind(parentId)
-    .first<Pick<IssueRow, 'id' | 'project_id' | 'parent_issue_id'>>();
+  const parent = parentRes.results[0] as Pick<IssueRow, 'id' | 'project_id' | 'parent_issue_id'> | undefined;
   if (!parent || parent.project_id !== projectId) return '親課題には同じプロジェクトの課題を指定してください';
   if (childId !== null && (parent.id === childId || parent.parent_issue_id === childId))
     return 'この課題自身やその子課題は親課題にできません';
@@ -134,24 +132,32 @@ const PROJECT_OWNED = [
  * passes, so an issue whose assignee has since left the project can still be edited.
  */
 async function issueReferenceError(db: D1Database, projectId: number, body: RequestBody, current: IssueRow | null): Promise<string | null> {
+  const checks: { stmt: D1PreparedStatement; message: string }[] = [];
   for (const { field, table, label } of PROJECT_OWNED) {
     const id = Number(body[field]) || null;
-    if (id === null || id === current?.[field]) continue;
-    const owned = await db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND project_id = ?`).bind(id, projectId).first();
-    if (!owned) return `${label}にはこのプロジェクトのものを指定してください`;
+    if (id !== null && id !== current?.[field]) {
+      checks.push({
+        stmt: db.prepare(`SELECT 1 FROM ${table} WHERE id = ? AND project_id = ?`).bind(id, projectId),
+        message: `${label}にはこのプロジェクトのものを指定してください`,
+      });
+    }
   }
   const assigneeId = Number(body.assignee_id) || null;
   if (assigneeId !== null && assigneeId !== current?.assignee_id) {
-    const canOpen = await db
-      .prepare(
-        `SELECT 1 FROM users u WHERE u.id = ? AND (u.role = 'admin'
-           OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id))`
-      )
-      .bind(assigneeId, projectId)
-      .first();
-    if (!canOpen) return '担当者にはこのプロジェクトのメンバーを指定してください';
+    checks.push({
+      stmt: db
+        .prepare(
+          `SELECT 1 FROM users u WHERE u.id = ? AND (u.role = 'admin'
+             OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id))`
+        )
+        .bind(assigneeId, projectId),
+      message: '担当者にはこのプロジェクトのメンバーを指定してください',
+    });
   }
-  return null;
+  if (checks.length === 0) return null;
+  const results = await db.batch(checks.map((c) => c.stmt));
+  const failed = results.findIndex((r) => r.results.length === 0);
+  return failed === -1 ? null : checks[failed].message;
 }
 
 declare const checkedIssueInput: unique symbol;
@@ -173,7 +179,7 @@ export async function checkIssueInput(
   return { error: null, input: body as CheckedIssueInput };
 }
 
-export async function resolveMentionUserIds(db: D1Database, text: string): Promise<number[]> {
+async function resolveMentionUserIds(db: D1Database, text: string): Promise<number[]> {
   const handles = extractMentions(text);
   if (handles.length === 0) return [];
   const { results } = await db
@@ -220,6 +226,30 @@ export type IssueUpdateResult =
   | { error: string; issue: null; changeLog: null; commentId: null }
   | { error: null; issue: IssueRow; changeLog: ChangeLogEntry[]; commentId: number | null };
 
+type LookupTable = 'statuses' | 'issue_types' | 'users' | 'categories' | 'milestones';
+
+const FK_FIELD_SPECS: { field: keyof IssueRow; label: string; table?: LookupTable }[] = [
+  { field: 'status_id', label: '状態', table: 'statuses' },
+  { field: 'issue_type_id', label: '種別', table: 'issue_types' },
+  { field: 'assignee_id', label: '担当者', table: 'users' },
+  { field: 'category_id', label: 'カテゴリー', table: 'categories' },
+  { field: 'milestone_id', label: 'マイルストーン', table: 'milestones' },
+  { field: 'parent_issue_id', label: '親課題' },
+];
+
+const TEXT_FIELD_SPECS: { field: keyof IssueRow; label: string }[] = [
+  { field: 'summary', label: '件名' },
+  { field: 'description', label: '詳細' },
+  { field: 'start_date', label: '開始日' },
+  { field: 'due_date', label: '期限日' },
+];
+
+const NULLABLE_NUM_FIELDS: { field: keyof IssueRow; label: string; format?: (v: unknown) => unknown }[] = [
+  { field: 'resolution_id', label: '完了理由', format: (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || String(v)) },
+  { field: 'estimated_hours', label: '予定時間' },
+  { field: 'actual_hours', label: '実績時間' },
+];
+
 /**
  * Changes the fields `body` names, records the change log comment, the activity, notifications and the webhook.
  * `commentId` is null when nothing changed and no comment was given, so nothing was recorded.
@@ -235,131 +265,61 @@ export async function applyIssueUpdate(
 ): Promise<IssueUpdateResult> {
   const referenceError = await issueReferenceError(env.DB, issue.project_id, body, issue);
   if (referenceError) return { error: referenceError, issue: null, changeLog: null, commentId: null };
-
-  const changeLog: ChangeLogEntry[] = [];
-  const updates: string[] = [];
-  const vals: unknown[] = [];
-
-  const checkChange = async (field: keyof IssueRow, label: string, newVal: unknown, lookupFn?: (v: unknown) => Promise<string>) => {
-    if (newVal === undefined) return;
-    const oldVal = issue[field];
-    const normNew = newVal === '' ? null : newVal;
-    const normOld = oldVal === '' ? null : oldVal;
-    if (String(normNew ?? '') !== String(normOld ?? '')) {
-      updates.push(`${field} = ?`);
-      vals.push(
-        field === 'start_date' || field === 'due_date' || field === 'summary' || field === 'description' ? String(newVal || '') : normNew
-      );
-      const oldDisp = lookupFn ? await lookupFn(normOld) : (normOld ?? '未設定');
-      const newDisp = lookupFn ? await lookupFn(normNew) : (normNew ?? '未設定');
-      changeLog.push({ field, label, old: oldDisp, new: newDisp });
-    }
-  };
-
-  const lookupStatus = async (id: unknown) => {
-    if (!id) return '未設定';
-    const r = await env.DB.prepare('SELECT name FROM statuses WHERE id = ?').bind(id).first<NameRow>();
-    return r?.name || String(id);
-  };
-  const lookupType = async (id: unknown) => {
-    if (!id) return '未設定';
-    const r = await env.DB.prepare('SELECT name FROM issue_types WHERE id = ?').bind(id).first<NameRow>();
-    return r?.name || String(id);
-  };
-  const lookupUser = async (id: unknown) => {
-    if (!id) return '未設定';
-    const r = await env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(id).first<NameRow>();
-    return r?.name || String(id);
-  };
-  const lookupCategory = async (id: unknown) => {
-    if (!id) return '未設定';
-    const r = await env.DB.prepare('SELECT name FROM categories WHERE id = ?').bind(id).first<NameRow>();
-    return r?.name || String(id);
-  };
-  const lookupMilestone = async (id: unknown) => {
-    if (!id) return '未設定';
-    const r = await env.DB.prepare('SELECT name FROM milestones WHERE id = ?').bind(id).first<NameRow>();
-    return r?.name || String(id);
-  };
-
-  await checkChange('summary', '件名', body.summary);
-  await checkChange('description', '詳細', body.description);
-  await checkChange(
-    'status_id',
-    '状態',
-    body.status_id !== undefined ? (body.status_id ? Number(body.status_id) : null) : undefined,
-    lookupStatus
-  );
-  await checkChange(
-    'issue_type_id',
-    '種別',
-    body.issue_type_id !== undefined ? (body.issue_type_id ? Number(body.issue_type_id) : null) : undefined,
-    lookupType
-  );
-  await checkChange(
-    'priority_id',
-    '優先度',
-    body.priority_id !== undefined ? Number(body.priority_id) : undefined,
-    async (v) => PRIORITY_MAP[v as number] || '未設定'
-  );
-  await checkChange(
-    'resolution_id',
-    '完了理由',
-    body.resolution_id !== undefined
-      ? body.resolution_id === '' || body.resolution_id === null
-        ? null
-        : Number(body.resolution_id)
-      : undefined,
-    async (v) => (v == null ? '未設定' : RESOLUTION_MAP[v as number] || String(v))
-  );
-  await checkChange(
-    'assignee_id',
-    '担当者',
-    body.assignee_id !== undefined ? (body.assignee_id ? Number(body.assignee_id) : null) : undefined,
-    lookupUser
-  );
-  await checkChange(
-    'category_id',
-    'カテゴリー',
-    body.category_id !== undefined ? (body.category_id ? Number(body.category_id) : null) : undefined,
-    lookupCategory
-  );
-  await checkChange(
-    'milestone_id',
-    'マイルストーン',
-    body.milestone_id !== undefined ? (body.milestone_id ? Number(body.milestone_id) : null) : undefined,
-    lookupMilestone
-  );
-  await checkChange(
-    'parent_issue_id',
-    '親課題',
-    body.parent_issue_id !== undefined ? (body.parent_issue_id ? Number(body.parent_issue_id) : null) : undefined
-  );
-  await checkChange('start_date', '開始日', body.start_date);
-  await checkChange('due_date', '期限日', body.due_date);
-  await checkChange(
-    'estimated_hours',
-    '予定時間',
-    body.estimated_hours !== undefined
-      ? body.estimated_hours === '' || body.estimated_hours === null
-        ? null
-        : Number(body.estimated_hours)
-      : undefined
-  );
-  await checkChange(
-    'actual_hours',
-    '実績時間',
-    body.actual_hours !== undefined
-      ? body.actual_hours === '' || body.actual_hours === null
-        ? null
-        : Number(body.actual_hours)
-      : undefined
-  );
-
   if (body.parent_issue_id && Number(body.parent_issue_id) !== issue.parent_issue_id) {
     const parentError = await parentIssueError(env.DB, issue.project_id, Number(body.parent_issue_id), issue.id);
     if (parentError) return { error: parentError, issue: null, changeLog: null, commentId: null };
   }
+
+  const updates: string[] = [];
+  const vals: unknown[] = [];
+  const pendingChanges: {
+    field: keyof IssueRow;
+    label: string;
+    oldVal: unknown;
+    newVal: unknown;
+    table?: LookupTable;
+    format?: (v: unknown) => unknown;
+  }[] = [];
+
+  const stageChange = (
+    field: keyof IssueRow,
+    label: string,
+    newVal: unknown,
+    storeVal: unknown,
+    opts?: { table?: LookupTable; format?: (v: unknown) => unknown }
+  ) => {
+    if (newVal === undefined) return;
+    const rawOld = issue[field];
+    const normNew = newVal === '' ? null : newVal;
+    const normOld = rawOld === '' ? null : rawOld;
+    if (String(normNew ?? '') !== String(normOld ?? '')) {
+      updates.push(`${field} = ?`);
+      vals.push(storeVal);
+      pendingChanges.push({ field, label, oldVal: normOld, newVal: normNew, ...opts });
+    }
+  };
+
+  for (const { field, label } of TEXT_FIELD_SPECS) {
+    if (body[field] !== undefined) stageChange(field, label, body[field], String(body[field] || ''));
+  }
+  for (const { field, label, table } of FK_FIELD_SPECS) {
+    if (body[field] !== undefined) {
+      const n = body[field] ? Number(body[field]) : null;
+      stageChange(field, label, n, n, table ? { table } : undefined);
+    }
+  }
+  if (body.priority_id !== undefined) {
+    const p = Number(body.priority_id);
+    stageChange('priority_id', '優先度', p, p, { format: (v) => PRIORITY_MAP[v as number] || '未設定' });
+  }
+  for (const { field, label, format } of NULLABLE_NUM_FIELDS) {
+    if (body[field] !== undefined) {
+      const n = body[field] === '' || body[field] === null ? null : Number(body[field]);
+      stageChange(field, label, n, n, format ? { format } : undefined);
+    }
+  }
+
+  const extraCustomLogs: ChangeLogEntry[] = [];
   if (body.custom_fields !== undefined) {
     const current: CustomFieldValues = safeJsonParse(issue.custom_fields_json, {});
     const merged = await mergeCustomFields(env.DB, issue.project_id, body.custom_fields, current);
@@ -368,7 +328,7 @@ export async function applyIssueUpdate(
       const before = current[field.id] ?? null;
       const after = merged.values[field.id] ?? null;
       if (String(before ?? '') !== String(after ?? '')) {
-        changeLog.push({ field: 'custom_fields_json', label: field.name, old: before ?? '未設定', new: after ?? '未設定' });
+        extraCustomLogs.push({ field: 'custom_fields_json', label: field.name, old: before ?? '未設定', new: after ?? '未設定' });
       }
     }
     if (JSON.stringify(merged.values) !== JSON.stringify(current)) {
@@ -378,14 +338,59 @@ export async function applyIssueUpdate(
   }
 
   const commentText = String(body.comment || '').trim();
-  const now = nowSql();
+  const hasActivity = pendingChanges.length > 0 || extraCustomLogs.length > 0 || Boolean(commentText);
+  const statusIdForWebhook = body.status_id ?? issue.status_id;
+  const needWebhookStatus = hasActivity && !pendingChanges.some((c) => c.field === 'status_id') && Boolean(statusIdForWebhook);
 
+  const lookupKeys = new Map<string, { table: LookupTable; id: unknown }>();
+  const queueLookup = (table: LookupTable, id: unknown) => {
+    if (id) lookupKeys.set(`${table}:${String(id)}`, { table, id });
+  };
+  for (const ch of pendingChanges) {
+    if (ch.table) {
+      queueLookup(ch.table, ch.oldVal);
+      queueLookup(ch.table, ch.newVal);
+    }
+  }
+  if (needWebhookStatus) queueLookup('statuses', statusIdForWebhook);
+
+  const nameMap = new Map<string, string>();
+  if (lookupKeys.size > 0) {
+    const entries = [...lookupKeys.entries()];
+    const res = await env.DB.batch(entries.map(([, { table, id }]) => env.DB.prepare(`SELECT name FROM ${table} WHERE id = ?`).bind(id)));
+    entries.forEach(([key, { id }], idx) => {
+      const r = res[idx].results[0] as NameRow | undefined;
+      nameMap.set(key, r?.name || String(id));
+    });
+  }
+
+  const resolveFk = (table: LookupTable, v: unknown) => (v ? (nameMap.get(`${table}:${String(v)}`) ?? String(v)) : '未設定');
+  const changeLog: ChangeLogEntry[] = [
+    ...pendingChanges.map((ch) => ({
+      field: ch.field,
+      label: ch.label,
+      old: ch.table ? resolveFk(ch.table, ch.oldVal) : ch.format ? ch.format(ch.oldVal) : (ch.oldVal ?? '未設定'),
+      new: ch.table ? resolveFk(ch.table, ch.newVal) : ch.format ? ch.format(ch.newVal) : (ch.newVal ?? '未設定'),
+    })),
+    ...extraCustomLogs,
+  ];
+
+  const now = nowSql();
+  let updated: IssueRow = issue;
   if (updates.length > 0) {
     updates.push('updated_by = ?', 'updated_at = ?');
     vals.push(user.id, now, issue.id);
-    await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE id = ?`)
+    updated = (await env.DB.prepare(`UPDATE issues SET ${updates.join(', ')} WHERE id = ? RETURNING *`)
       .bind(...vals)
-      .run();
+      .first<IssueRow>())!;
+  }
+  if (body.description !== undefined) {
+    await claimInlineAttachments(env.DB, {
+      projectId: issue.project_id,
+      userId: user.id,
+      text: String(body.description),
+      issueId: issue.id,
+    });
   }
 
   let commentId: number | null = null;
@@ -438,7 +443,8 @@ export async function applyIssueUpdate(
       assigneeId: changeLog.some((c) => c.field === 'assignee_id') ? Number(body.assignee_id) || null : null,
     });
 
-    const statusName = changeLog.find((c) => c.field === 'status_id')?.new || (await lookupStatus(body.status_id ?? issue.status_id));
+    const statusName =
+      changeLog.find((c) => c.field === 'status_id')?.new || (statusIdForWebhook ? resolveFk('statuses', statusIdForWebhook) : '未設定');
     dispatchProjectWebhooks(env, ctx, {
       projectId: issue.project_id,
       event: commentText && changeLog.length === 0 ? 'issue.commented' : 'issue.updated',
@@ -454,8 +460,7 @@ export async function applyIssueUpdate(
     });
   }
 
-  const updated = await env.DB.prepare('SELECT * FROM issues WHERE id = ?').bind(issue.id).first<IssueRow>();
-  return { error: null, issue: updated!, changeLog, commentId };
+  return { error: null, issue: updated, changeLog, commentId };
 }
 
 /**
@@ -475,35 +480,35 @@ export async function createIssue(
 ): Promise<IssueRow> {
   const summary = String(body.summary || '').trim();
   const description = String(body.description || '');
-  let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
-  if (!issueTypeId) {
-    const defType = await env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1')
-      .bind(project.id)
-      .first<Pick<IssueTypeRow, 'id'>>();
-    issueTypeId = defType?.id || null;
-  }
-  let statusId = body.status_id ? Number(body.status_id) : null;
-  if (!statusId) {
-    const defSt = await env.DB.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1')
-      .bind(project.id)
-      .first<Pick<StatusRow, 'id'>>();
-    statusId = defSt?.id || null;
-  }
-
   const now = nowSql();
-  const seqRow = await env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq')
-    .bind(now, project.id)
-    .first<Pick<ProjectRow, 'issue_seq'>>();
-  const nextSeq = seqRow!.issue_seq;
+  let issueTypeId = body.issue_type_id ? Number(body.issue_type_id) : null;
+  let statusId = body.status_id ? Number(body.status_id) : null;
+  const initStmts: D1PreparedStatement[] = [
+    env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq').bind(now, project.id),
+  ];
+  const needTypeIdx = !issueTypeId
+    ? initStmts.push(
+        env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id)
+      ) - 1
+    : -1;
+  const needStatusIdx = !statusId
+    ? initStmts.push(env.DB.prepare('SELECT id FROM statuses WHERE project_id = ? ORDER BY display_order ASC LIMIT 1').bind(project.id)) - 1
+    : -1;
+  const initRes = await env.DB.batch(initStmts);
+  const nextSeq = (initRes[0].results[0] as Pick<ProjectRow, 'issue_seq'>).issue_seq;
+  if (needTypeIdx !== -1) issueTypeId = (initRes[needTypeIdx].results[0] as Pick<IssueTypeRow, 'id'> | undefined)?.id ?? null;
+  if (needStatusIdx !== -1) statusId = (initRes[needStatusIdx].results[0] as Pick<StatusRow, 'id'> | undefined)?.id ?? null;
+
   const issueKey = `${project.project_key}-${nextSeq}`;
   const hours = (v: unknown) => (v !== '' && v != null ? Number(v) : null);
-  const res = await env.DB.prepare(
+  const created = (await env.DB.prepare(
     `INSERT INTO issues (
       project_id, key_id, issue_key, parent_issue_id, issue_type_id, summary, description,
       status_id, priority_id, assignee_id, category_id, milestone_id,
       start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
       created_by, updated_by, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    RETURNING *`
   )
     .bind(
       project.id,
@@ -528,9 +533,9 @@ export async function createIssue(
       now,
       now
     )
-    .run();
+    .first<IssueRow>())!;
 
-  const issueId = res.meta.last_row_id;
+  const issueId = created.id;
   await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: description, issueId });
   const activityId = await recordActivity(env.DB, {
     projectId: project.id,
@@ -567,5 +572,5 @@ export async function createIssue(
     payload: { issue_id: issueId, issue_key: issueKey, summary, description: description.slice(0, 500) },
   });
 
-  return (await env.DB.prepare('SELECT * FROM issues WHERE id = ?').bind(issueId).first<IssueRow>())!;
+  return created;
 }

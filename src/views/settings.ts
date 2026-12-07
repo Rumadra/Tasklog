@@ -12,11 +12,19 @@ import {
   ICONS,
   isSpaceAdmin,
   canManageProject,
+  optionsHtml,
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderLoginHistoryTab, renderMfaTab, renderPasswordTab } from './account-security.ts';
 import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
 import '../css/apikeys.css';
+
+const PROJECT_FEATURES: [string, string][] = [
+  ['chart_enabled', 'チャートを使用する（ガントチャート・バーンダウンチャート）'],
+  ['subtasking_enabled', '親子課題を使用する'],
+  ['wiki_enabled', 'Wikiを使用する'],
+  ['files_enabled', 'ファイル共有を使用する（Cloudflare R2）'],
+  ['git_enabled', 'Git（GitHub連携）を使用する'],
+];
 
 export async function renderProjectSettings(
   container: HTMLElement,
@@ -41,11 +49,15 @@ export async function renderProjectSettings(
   ];
 
   async function load() {
-    const meta = await api(`/api/projects/${encodeURIComponent(projectKey)}`);
+    const [meta, allUsersRes, teamsRes, whRes] = await Promise.all([
+      api(`/api/projects/${encodeURIComponent(projectKey)}`),
+      tab === 'members' ? api('/api/users') : Promise.resolve({ users: [] }),
+      tab === 'members' ? api('/api/teams') : Promise.resolve({ teams: [] }),
+      tab === 'integrations' ? api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`) : Promise.resolve({ webhooks: [] }),
+    ]);
     state.projectMeta = meta;
-    const allUsersRes = await api('/api/users');
     const allUsers = allUsersRes.users || [];
-    const teams: ApiData[] = tab === 'members' ? (await api('/api/teams')).teams : [];
+    const teams: ApiData[] = teamsRes.teams || [];
     const p = meta.project;
 
     let bodyHtml = '';
@@ -80,31 +92,13 @@ export async function renderProjectSettings(
 
           <hr style="border:none;border-top:1px solid #e5e5e5;margin:20px 0;" />
 
-          <div class="form-group">
+          ${PROJECT_FEATURES.map(
+            ([name, label]) => `<div class="form-group">
             <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
-              <input type="checkbox" name="chart_enabled" ${p.chart_enabled !== 0 ? 'checked' : ''} /> チャートを使用する（ガントチャート・バーンダウンチャート）
+              <input type="checkbox" name="${name}" ${p[name] !== 0 ? 'checked' : ''} /> ${label}
             </label>
-          </div>
-          <div class="form-group">
-            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
-              <input type="checkbox" name="subtasking_enabled" ${p.subtasking_enabled !== 0 ? 'checked' : ''} /> 親子課題を使用する
-            </label>
-          </div>
-          <div class="form-group">
-            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
-              <input type="checkbox" name="wiki_enabled" ${p.wiki_enabled !== 0 ? 'checked' : ''} /> Wikiを使用する
-            </label>
-          </div>
-          <div class="form-group">
-            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
-              <input type="checkbox" name="files_enabled" ${p.files_enabled !== 0 ? 'checked' : ''} /> ファイル共有を使用する（Cloudflare R2）
-            </label>
-          </div>
-          <div class="form-group">
-            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
-              <input type="checkbox" name="git_enabled" ${p.git_enabled !== 0 ? 'checked' : ''} /> Git（GitHub連携）を使用する
-            </label>
-          </div>
+          </div>`
+          ).join('')}
 
           <div class="flex justify-between items-center mt-3" style="padding-top:16px;border-top:1px solid #e5e5e5;">
             <button type="button" class="btn btn-danger btn-sm" id="del-project-btn">プロジェクトを削除</button>
@@ -256,7 +250,7 @@ export async function renderProjectSettings(
             <input class="form-control" name="name" required placeholder="テンプレート名（例: バグ報告 / リリース手順）" style="flex:1;min-width:200px;" />
             <select class="form-control" name="issue_type_id" style="width:150px;">
               <option value="">種別（指定なし）</option>
-              ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+              ${optionsHtml(meta.issueTypes)}
             </select>
             <select class="form-control" name="default_priority_id" style="width:110px;">
               ${state.priorities.map((pr) => `<option value="${pr.id}" ${pr.id === 3 ? 'selected' : ''}>優先度: ${esc(pr.name)}</option>`).join('')}
@@ -326,7 +320,6 @@ export async function renderProjectSettings(
         </table>
       `;
     } else if (tab === 'integrations') {
-      const whRes = await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`);
       const webhooks = whRes.webhooks || [];
       const eventOptions = [
         ['issue.created', '課題の追加'],
@@ -516,11 +509,9 @@ export async function renderProjectSettings(
         e.preventDefault();
         const fd = new FormData(genForm);
         const body: Record<string, unknown> = Object.fromEntries(fd.entries());
-        body.chart_enabled = !!genForm.chart_enabled.checked;
-        body.subtasking_enabled = !!genForm.subtasking_enabled.checked;
-        body.wiki_enabled = !!genForm.wiki_enabled.checked;
-        body.files_enabled = !!genForm.files_enabled.checked;
-        body.git_enabled = !!genForm.git_enabled.checked;
+        for (const [name] of PROJECT_FEATURES) {
+          body[name] = !!(genForm.elements.namedItem(name) as HTMLInputElement).checked;
+        }
         await api(`/api/projects/${encodeURIComponent(projectKey)}`, { method: 'PATCH', body });
         toast('プロジェクト設定を保存しました');
         if (reloadMeta) await reloadMeta();
@@ -868,21 +859,25 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
   let tab = initialTab || 'space';
 
   async function load() {
-    const [me, usersRes, teamsRes, projsRes] = await Promise.all([
+    if (!isSpaceAdmin() && ADMIN_SPACE_TABS.has(tab)) tab = 'api';
+    const [me, usersRes, teamsRes, projsRes, usage, spaceRes, apiKeysRes] = await Promise.all([
       api('/api/bootstrap'),
-      api('/api/users'),
-      api('/api/teams').catch(() => ({ teams: [] })),
-      api('/api/projects'),
+      tab === 'users' || tab === 'teams' ? api('/api/users') : Promise.resolve({ users: [] }),
+      tab === 'teams' ? api('/api/teams').catch(() => ({ teams: [] })) : Promise.resolve({ teams: [] }),
+      tab === 'projects' ? api('/api/projects') : Promise.resolve({ projects: [] }),
+      tab === 'usage' ? api('/api/space/usage').catch(() => null) : Promise.resolve(null),
+      tab === 'space' ? api('/api/space').catch(() => null) : Promise.resolve(null),
+      tab === 'api' ? api('/api/users/me/api-keys') : Promise.resolve(null),
     ]);
     state.space = me.space;
     state.user = me.user;
     const isAdmin = isSpaceAdmin();
     if (!isAdmin && ADMIN_SPACE_TABS.has(tab)) tab = 'api';
-    const usage = tab === 'usage' ? await api('/api/space/usage') : null;
-    const space = tab === 'space' ? (await api('/api/space')).space : null;
+    const space = spaceRes?.space || null;
     const users = usersRes.users || [];
     const teams = teamsRes.teams || [];
     const projects = projsRes.projects || [];
+    const resolvedApiKeys = tab === 'api' ? (apiKeysRes ?? (await api('/api/users/me/api-keys'))).api_keys : [];
     // The key itself stays out of the command, so that copying it does not put a secret into the shell history.
     const mcpCommand = `claude mcp add --transport http tasklog ${location.origin}/api/mcp --header "Authorization: Bearer $TASKLOG_API_KEY"`;
 
@@ -901,7 +896,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
           <div class="form-group">
             <label class="form-label">デフォルトテーマ（プロジェクトの外の画面）</label>
             <select class="form-control" name="theme">
-              ${state.themes.map((t) => `<option value="${t.id}" ${space.theme === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+              ${optionsHtml(state.themes, space.theme)}
             </select>
           </div>
           <div class="form-group">
@@ -938,12 +933,19 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:12px;">
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">プロジェクト</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.projects}</div></div>
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">総課題数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.issues}</div></div>
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">コメント数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.comments}</div></div>
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">Wiki / ドキュメント</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.wikis} / ${usage.documents}</div></div>
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">ユーザー数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.users}</div></div>
-            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">添付・共有ファイル</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.files}</div></div>
+            ${[
+              ['プロジェクト', usage.projects],
+              ['総課題数', usage.issues],
+              ['コメント数', usage.comments],
+              ['Wiki / ドキュメント', `${usage.wikis} / ${usage.documents}`],
+              ['ユーザー数', usage.users],
+              ['添付・共有ファイル', usage.files],
+            ]
+              .map(
+                ([lbl, val]) =>
+                  `<div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">${lbl}</div><div style="font-size:24px;font-weight:700;color:#00836b;">${val}</div></div>`
+              )
+              .join('')}
           </div>
           <div class="auth-hint mt-3">
             <strong>運用コスト目安:</strong> Cloudflare Workers Paid プラン（月額 $5）で、1,000万リクエスト/月・D1 250億行読取/月・R2 10GB（転送料 $0）が利用でき、ユーザー数・プロジェクト数無制限で運用可能です。
@@ -1037,7 +1039,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
         </div>
       `;
     } else if (tab === 'api') {
-      const apiKeys: ApiData[] = (await api('/api/users/me/api-keys')).api_keys;
+      const apiKeys: ApiData[] = resolvedApiKeys;
       const mcpCommand = `claude mcp add --transport http tasklog ${location.origin}/api/mcp --header "Authorization: Bearer $TASKLOG_API_KEY"`;
       const keyRows = apiKeys
         .map(
@@ -1170,9 +1172,10 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
 
     const securityPane = container.querySelector<HTMLElement>('#account-security-pane');
     if (securityPane) {
-      if (tab === 'password') renderPasswordTab(securityPane, me.passwordMinLength || 8);
-      else if (tab === 'mfa') await renderMfaTab(securityPane);
-      else await renderLoginHistoryTab(securityPane);
+      const sec = await import('./account-security.ts');
+      if (tab === 'password') sec.renderPasswordTab(securityPane, me.passwordMinLength || 8);
+      else if (tab === 'mfa') await sec.renderMfaTab(securityPane);
+      else await sec.renderLoginHistoryTab(securityPane);
     }
 
     const spaceForm = container.querySelector<HTMLFormElement>('#space-form');

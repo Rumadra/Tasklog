@@ -15,10 +15,12 @@ import { VERSION } from '../../spec/version.ts';
 type RouteModule = Partial<Record<string, Handler>>;
 
 // Every other route file of the API, loaded on first use and keyed by its path under `routes/`.
-const globModules =
-  typeof (import.meta as { glob?: unknown }).glob === 'function'
-    ? import.meta.glob<RouteModule>(['./**/*.ts', '!./mcp.ts'])
-    : {};
+let globModules: Record<string, () => Promise<RouteModule>> = {};
+try {
+  globModules = import.meta.glob<RouteModule>(['./**/*.ts', '!./mcp.ts']);
+} catch (err) {
+  if (!(err instanceof TypeError)) throw err;
+}
 const routeModules = Object.fromEntries(Object.entries(globModules).map(([file, load]) => [`api/${file.slice(2)}`, load]));
 const routeFiles = Object.keys(routeModules);
 

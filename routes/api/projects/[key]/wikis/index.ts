@@ -100,9 +100,16 @@ export const POST = defineHandler(async (c) => {
 
   const wikiId = res.meta.last_row_id;
   await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: String(body.content || ''), wikiId });
-  await env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, 1, ?, ?, ?, ?)')
-    .bind(wikiId, name, String(body.content || ''), user.id, now)
-    .run();
+  const [, createdRes] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, 1, ?, ?, ?, ?)').bind(
+      wikiId,
+      name,
+      String(body.content || ''),
+      user.id,
+      now
+    ),
+    env.DB.prepare('SELECT * FROM wikis WHERE id = ?').bind(wikiId),
+  ]);
 
   await recordActivity(env.DB, {
     projectId: project.id,
@@ -118,7 +125,7 @@ export const POST = defineHandler(async (c) => {
     payload: { wiki_id: wikiId, wiki_name: name },
   });
 
-  const created = await env.DB.prepare('SELECT * FROM wikis WHERE id = ?').bind(wikiId).first<WikiRow>();
+  const created = createdRes.results[0] as WikiRow | undefined;
   return json({ wiki: { ...created, tags } }, 201);
 });
 

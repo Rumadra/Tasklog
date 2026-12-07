@@ -1,8 +1,7 @@
 import { api, esc, toast, formatDateTime, ICONS, icon } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import type { IconName } from '../icons.ts';
-import { renderMarkdown } from '../markdown.ts';
-import { renderMarkdownToolbarHtml, bindMarkdownToolbar } from './issue-form.ts';
+import { bindMarkdownToolbar, renderMarkdown, renderMarkdownToolbarHtml } from '../markdown.ts';
 
 const DOC_ICONS: readonly IconName[] = ['file', 'folder', 'wiki', 'docs', 'git', 'settings', 'flag', 'calendar', 'checkSquare', 'package'];
 
@@ -153,9 +152,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     const subBtn = container.querySelector<HTMLElement>('#doc-add-sub-btn');
     if (subBtn && current) subBtn.onclick = () => createDoc(current.id);
     const countDescendants = (parentId: number): number =>
-      docs
-        .filter((d) => d.parent_id === parentId)
-        .reduce((sum, child) => sum + 1 + countDescendants(child.id), 0);
+      docs.filter((d) => d.parent_id === parentId).reduce((sum, child) => sum + 1 + countDescendants(child.id), 0);
 
     const delBtn = container.querySelector<HTMLElement>('#doc-del-btn');
     if (delBtn && current) {

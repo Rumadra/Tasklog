@@ -107,14 +107,14 @@ export const GET = defineHandler(async (c) => {
 
   const [statusesRes, milestonesRes, categoriesRes, issueAggRes, membersRes, activitiesRes] = await env.DB.batch([
     env.DB.prepare('SELECT id, name, color, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order ASC').bind(project.id),
-    env.DB.prepare('SELECT id, name, start_date, release_due_date FROM milestones WHERE project_id = ? AND archived = 0 ORDER BY release_due_date ASC, id ASC').bind(
-      project.id
-    ),
+    env.DB.prepare(
+      'SELECT id, name, start_date, release_due_date FROM milestones WHERE project_id = ? AND archived = 0 ORDER BY release_due_date ASC, id ASC'
+    ).bind(project.id),
     env.DB.prepare('SELECT id, name FROM categories WHERE project_id = ? ORDER BY name ASC').bind(project.id),
     // Single covering index scan across `idx_issues_proj_stats` computes status, milestone, and category stats together.
-    env.DB.prepare('SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id').bind(
-      project.id
-    ),
+    env.DB.prepare(
+      'SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id'
+    ).bind(project.id),
     env.DB.prepare(
       `SELECT u.id, u.name, u.avatar_color, CASE WHEN u.role = 'guest' THEN 'member' ELSE pm.role END AS role
          FROM project_members pm JOIN users u ON u.id = pm.user_id

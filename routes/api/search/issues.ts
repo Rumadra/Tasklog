@@ -1,9 +1,8 @@
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
-import { RESOLUTIONS } from '#server/db.ts';
 import { csvEscape, error, json } from '#server/http.ts';
-import { PRIORITY_MAP } from '#server/issues.ts';
+import { PRIORITY_MAP, RESOLUTION_MAP } from '#server/issues.ts';
 import { visibleProjects } from '#server/projects.ts';
 import type { AuthUser, IssueRow } from '#server/types.ts';
 
@@ -179,8 +178,6 @@ function nextDayYmd(ymd: string): string {
   return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
 }
 
-const RESOLUTION_NAMES: Record<number, string> = Object.fromEntries(RESOLUTIONS.map((r) => [r.id, r.name]));
-
 /**
  * `column IN (...)` for any number of values behind one bound parameter. D1 allows 100 bound parameters a
  * statement, and a user may select more rows than that across the condition lists.
@@ -235,30 +232,28 @@ function parseFilter(sp: URLSearchParams, user: AuthUser): ParseResult<SearchFil
 
   for (const range of DATE_RANGES) {
     const isTimestamp = range.since === 'createdSince' || range.since === 'updatedSince';
-    const tsCol = range.since === 'createdSince' ? 'i.created_at' : 'i.updated_at';
-    const rawSince = sp.get(range.since);
-    if (rawSince) {
-      const date = parseDate(rawSince);
+    const col = isTimestamp
+      ? range.since === 'createdSince'
+        ? 'i.created_at'
+        : 'i.updated_at'
+      : range.unsetFlag === 'startDateUnset'
+        ? 'i.start_date'
+        : 'i.due_date';
+    for (const [raw, isUntil] of [
+      [sp.get(range.since), false],
+      [sp.get(range.until), true],
+    ] as const) {
+      if (!raw) continue;
+      const date = parseDate(raw);
       if (!date) return { value: null, problem: `${range.label}は YYYY/MM/DD の形式で入力してください` };
       if (range.unsetFlag && sp.get(range.unsetFlag) === 'true') {
         return { value: null, problem: `${range.label}の範囲と未設定は同時に指定できません` };
       }
-      where.push(isTimestamp ? `${tsCol} >= ?` : `${range.unsetFlag === 'startDateUnset' ? 'i.start_date' : 'i.due_date'} >= ?`);
-      params.push(date);
-    }
-    const rawUntil = sp.get(range.until);
-    if (rawUntil) {
-      const date = parseDate(rawUntil);
-      if (!date) return { value: null, problem: `${range.label}は YYYY/MM/DD の形式で入力してください` };
-      if (range.unsetFlag && sp.get(range.unsetFlag) === 'true') {
-        return { value: null, problem: `${range.label}の範囲と未設定は同時に指定できません` };
-      }
-      if (isTimestamp) {
-        where.push(`${tsCol} < ?`);
-        params.push(nextDayYmd(date));
+      if (isUntil) {
+        where.push(isTimestamp ? `${col} < ?` : `${col} > '' AND ${col} <= ?`);
+        params.push(isTimestamp ? nextDayYmd(date) : date);
       } else {
-        const col = range.unsetFlag === 'startDateUnset' ? 'i.start_date' : 'i.due_date';
-        where.push(`${col} > '' AND ${col} <= ?`);
+        where.push(`${col} >= ?`);
         params.push(date);
       }
     }
@@ -293,19 +288,20 @@ function parseOrder(sp: URLSearchParams): ParseResult<SearchOrder> {
   return { value: { sort, orderBy: `${keys.join(', ')}, i.id ${direction}`, offset: Number(offsetRaw), count }, problem: null };
 }
 
+const SORT_JOINS: Record<string, string> = {
+  issueType: 'LEFT JOIN issue_types it ON it.id = i.issue_type_id',
+  assignee: 'LEFT JOIN users u ON u.id = i.assignee_id',
+  category: 'LEFT JOIN categories c ON c.id = i.category_id',
+  milestone: 'LEFT JOIN milestones m ON m.id = i.milestone_id',
+  createdUser: 'LEFT JOIN users cu ON cu.id = i.created_by',
+  attachment:
+    'LEFT JOIN (SELECT issue_id, COUNT(*) AS attachment_count FROM attachments WHERE issue_id IS NOT NULL GROUP BY issue_id) att ON att.issue_id = i.id',
+};
+
 function pageSortJoins(filter: SearchFilter, sort: string): string {
   const joins: string[] = [];
   if (filter.hasStatusFilter || sort === 'status') joins.push('LEFT JOIN statuses st ON st.id = i.status_id');
-  if (sort === 'issueType') joins.push('LEFT JOIN issue_types it ON it.id = i.issue_type_id');
-  if (sort === 'assignee') joins.push('LEFT JOIN users u ON u.id = i.assignee_id');
-  if (sort === 'category') joins.push('LEFT JOIN categories c ON c.id = i.category_id');
-  if (sort === 'milestone') joins.push('LEFT JOIN milestones m ON m.id = i.milestone_id');
-  if (sort === 'createdUser') joins.push('LEFT JOIN users cu ON cu.id = i.created_by');
-  if (sort === 'attachment') {
-    joins.push(
-      'LEFT JOIN (SELECT issue_id, COUNT(*) AS attachment_count FROM attachments WHERE issue_id IS NOT NULL GROUP BY issue_id) att ON att.issue_id = i.id'
-    );
-  }
+  if (SORT_JOINS[sort]) joins.push(SORT_JOINS[sort]);
   return joins.join('\n  ');
 }
 
@@ -319,28 +315,36 @@ async function csvResponse(db: D1Database, filter: SearchFilter, order: SearchOr
     order.sort === 'attachment'
       ? 'LEFT JOIN (SELECT issue_id, COUNT(*) AS attachment_count FROM attachments WHERE issue_id IS NOT NULL GROUP BY issue_id) att ON att.issue_id = i.id'
       : '';
-  const { results: issues } = await db
-    .prepare(`SELECT ${HIT_BASE_COLUMNS}, i.description ${FROM} ${DETAIL_JOINS} ${attSortJoin} WHERE ${filter.where} ORDER BY ${order.orderBy}`)
-    .bind(...filter.params)
-    .all<SearchHit & Pick<IssueRow, 'description'>>();
+  const stmts: D1PreparedStatement[] = [
+    db
+      .prepare(
+        `SELECT ${HIT_BASE_COLUMNS}, i.description ${FROM} ${DETAIL_JOINS} ${attSortJoin} WHERE ${filter.where} ORDER BY ${order.orderBy}`
+      )
+      .bind(...filter.params),
+  ];
+  if (withComments) {
+    // Joined through the same conditions: an id list of every hit would pass D1's limit on bound parameters.
+    stmts.push(
+      db
+        .prepare(
+          `SELECT cm.issue_id, cm.content, cm.created_at, cmu.name AS author
+             FROM issue_comments cm
+             JOIN issues i ON i.id = cm.issue_id
+             JOIN projects p ON p.id = i.project_id
+             LEFT JOIN statuses st ON st.id = i.status_id
+             LEFT JOIN users cmu ON cmu.id = cm.created_by
+             WHERE ${filter.where} AND cm.content != ''
+             ORDER BY cm.created_at ASC, cm.id ASC`
+        )
+        .bind(...filter.params)
+    );
+  }
+  const batchRes = await db.batch(stmts);
+  const issues = batchRes[0].results as (SearchHit & Pick<IssueRow, 'description'>)[];
 
   const commentsByIssue = new Map<number, string[]>();
   if (withComments) {
-    // Joined through the same conditions: an id list of every hit would pass D1's limit on bound parameters.
-    const { results: comments } = await db
-      .prepare(
-        `SELECT cm.issue_id, cm.content, cm.created_at, cmu.name AS author
-           FROM issue_comments cm
-           JOIN issues i ON i.id = cm.issue_id
-           JOIN projects p ON p.id = i.project_id
-           LEFT JOIN statuses st ON st.id = i.status_id
-           LEFT JOIN users cmu ON cmu.id = cm.created_by
-           WHERE ${filter.where} AND cm.content != ''
-           ORDER BY cm.created_at ASC, cm.id ASC`
-      )
-      .bind(...filter.params)
-      .all<CommentLine>();
-    for (const cm of comments) {
+    for (const cm of batchRes[1].results as CommentLine[]) {
       const lines = commentsByIssue.get(cm.issue_id) ?? [];
       lines.push(`${cm.created_at.replace(/-/g, '/')} ${cm.author ?? ''}\n${cm.content}`);
       commentsByIssue.set(cm.issue_id, lines);
@@ -380,7 +384,7 @@ async function csvResponse(db: D1Database, filter: SearchFilter, order: SearchOr
       r.description ?? '',
       r.status_name ?? '',
       PRIORITY_MAP[r.priority_id] ?? '',
-      r.resolution_id === null ? '' : (RESOLUTION_NAMES[r.resolution_id] ?? ''),
+      r.resolution_id === null ? '' : (RESOLUTION_MAP[r.resolution_id] ?? ''),
       r.assignee_name ?? '',
       r.created_user_name ?? '',
       r.category_name ?? '',
@@ -454,5 +458,10 @@ export const GET = defineHandler(async (c) => {
   ]);
 
   const totalRow = totalRes.results[0] as { total: number } | undefined;
-  return json({ issues: issuesRes.results as SearchHit[], total: totalRow?.total ?? 0, offset: order.value.offset, count: order.value.count });
+  return json({
+    issues: issuesRes.results as SearchHit[],
+    total: totalRow?.total ?? 0,
+    offset: order.value.offset,
+    count: order.value.count,
+  });
 });

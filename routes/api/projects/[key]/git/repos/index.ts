@@ -60,9 +60,10 @@ export const POST = defineHandler(async (c) => {
     return error('Webhook Secret を入力してください（省略できるのは、GITHUB_WEBHOOK_SECRET を設定した環境のスペース管理者だけです）', 400);
   }
 
-  const res = await env.DB.prepare(
+  const created = await env.DB.prepare(
     `INSERT INTO github_repos (project_id, owner, repo, display_name, access_token, webhook_secret, default_branch, auto_close_issues, space_credentials)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+     RETURNING id, project_id, owner, repo, display_name, default_branch, auto_close_issues, created_at`
   )
     .bind(
       project.id,
@@ -75,11 +76,6 @@ export const POST = defineHandler(async (c) => {
       body.auto_close_issues === false ? 0 : 1,
       user.role === 'admin' ? 1 : 0
     )
-    .run();
-  const created = await env.DB.prepare(
-    'SELECT id, project_id, owner, repo, display_name, default_branch, auto_close_issues, created_at FROM github_repos WHERE id = ?'
-  )
-    .bind(res.meta.last_row_id)
     .first<RepoSummary>();
   return json({ repo: created }, 201);
 });

@@ -42,12 +42,16 @@ export const GET = defineHandler(async (c) => {
   const count = Math.min(positiveInt(url.searchParams.get('count'), 100), MAX_PAGE);
   const where = userName === null ? '' : 'WHERE LOWER(email) = ?';
   const params = userName === null ? [] : [userName.toLowerCase()];
-  const total = await env.DB.prepare(`SELECT COUNT(*) AS c FROM users ${where}`)
-    .bind(...params)
-    .first<{ c: number }>();
-  const { results } = await env.DB.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users ${where} ORDER BY id ASC LIMIT ? OFFSET ?`)
-    .bind(...params, count, startIndex - 1)
-    .all<ScimUser>();
+  const [totalRes, usersRes] = await env.DB.batch([
+    env.DB.prepare(`SELECT COUNT(*) AS c FROM users ${where}`).bind(...params),
+    env.DB.prepare(`SELECT ${SCIM_USER_COLUMNS} FROM users ${where} ORDER BY id ASC LIMIT ? OFFSET ?`).bind(
+      ...params,
+      count,
+      startIndex - 1
+    ),
+  ]);
+  const total = totalRes.results[0] as { c: number } | undefined;
+  const results = usersRes.results as ScimUser[];
   return scimJson({
     schemas: ['urn:ietf:params:scim:api:messages:2.0:ListResponse'],
     totalResults: total?.c ?? 0,

@@ -1,12 +1,6 @@
-import dayjs from 'dayjs';
-import 'dayjs/locale/ja';
-import relativeTime from 'dayjs/plugin/relativeTime';
 import { ICONS, icon } from './icons.ts';
 
-dayjs.locale('ja');
-dayjs.extend(relativeTime);
-
-export { dayjs, ICONS, icon };
+export { ICONS, icon };
 
 /** API payloads are untyped JSON; each view reads the fields its endpoint returns. */
 export type ApiData = any;
@@ -236,52 +230,77 @@ export function safeHttpUrl(url: unknown): string {
   }
 }
 
-function parseSqlDate(str: unknown): dayjs.Dayjs | null {
+const pad2 = (n: number) => String(n).padStart(2, '0');
+const JA_DAYS = ['日', '月', '火', '水', '木', '金', '土'];
+
+function parseDateValue(str: unknown, dateOnly = false): Date | null {
   if (!str) return null;
-  const s = String(str);
-  const iso = s.includes('T') ? s : s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;
-  const d = dayjs(iso);
-  return d.isValid() ? d : null;
+  const raw = String(str);
+  const s = dateOnly ? raw.slice(0, 10) : raw;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const [y, m, d] = s.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
+  const iso = dateOnly ? raw : s.includes('T') ? s : s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? null : d;
 }
 
 export function formatDateTime(str: unknown): string {
-  const d = parseSqlDate(str);
-  return d
-    ? d.format('YYYY/MM/DD HH:mm:ss')
-    : String(str || '')
-        .replace('T', ' ')
-        .replace(/-/g, '/')
-        .slice(0, 19);
+  const d = parseDateValue(str);
+  if (!d)
+    return String(str || '')
+      .replace('T', ' ')
+      .replace(/-/g, '/')
+      .slice(0, 19);
+  return `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
 }
 
 export function formatDateShort(str: unknown): string {
   if (!str) return '';
-  const d = dayjs(String(str).slice(0, 10));
-  return d.isValid() ? d.format('YYYY/MM/DD') : String(str).slice(0, 10).replace(/-/g, '/');
+  const d = parseDateValue(str, true);
+  return d ? `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())}` : String(str).slice(0, 10).replace(/-/g, '/');
 }
 
 export function formatMonthDayJa(str: string | null | undefined): string {
   if (!str) return '';
-  const d = dayjs(String(str).slice(0, 10));
-  return d.isValid() ? d.format('M月D日') : str;
+  const d = parseDateValue(str, true);
+  return d ? `${d.getMonth() + 1}月${d.getDate()}日` : str;
 }
 
 export function formatDateHeaderJa(ymd: string | null | undefined): string {
   if (!ymd) return '';
-  const d = dayjs(ymd);
-  return d.isValid() ? d.format('YYYY年MM月DD日(dd)') : ymd;
+  const d = parseDateValue(ymd, true);
+  return d ? `${d.getFullYear()}年${pad2(d.getMonth() + 1)}月${pad2(d.getDate())}日(${JA_DAYS[d.getDay()]})` : ymd;
 }
 
 export function formatRelativeTimeJa(str: unknown): string {
-  const d = parseSqlDate(str);
+  const d = parseDateValue(str);
   if (!d) return formatDateTime(str);
-  if (dayjs().diff(d, 'second') < 60) return 'たった今';
-  return d.fromNow();
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 60) return 'たった今';
+  if (diffSec <= 89) return '1分前';
+  const min = Math.round(diffSec / 60);
+  if (min <= 44) return `${Math.max(1, min)}分前`;
+  if (min <= 89) return '1時間前';
+  const hr = Math.round(diffSec / 3600);
+  if (hr <= 21) return `${Math.max(1, hr)}時間前`;
+  if (hr <= 35) return '1日前';
+  const day = Math.round(diffSec / 86400);
+  if (day <= 25) return `${Math.max(1, day)}日前`;
+  if (day <= 45) return '1か月前';
+  const mon = Math.round(day / 30);
+  if (mon <= 10) return `${Math.max(1, mon)}か月前`;
+  if (mon <= 17) return '1年前';
+  return `${Math.max(1, Math.round(day / 365))}年前`;
 }
 
 export function isOverdue(dueDate: unknown, isClosed: unknown): boolean {
   if (!dueDate || isClosed) return false;
-  return String(dueDate).slice(0, 10) < dayjs().format('YYYY-MM-DD');
+  const now = new Date();
+  const today = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  return String(dueDate).slice(0, 10) < today;
 }
 
 export function flameIconHtml(): string {
@@ -343,9 +362,68 @@ export function activityVerbParts(type: number): { noun: string; label: string; 
   return map[type] || { noun: '課題を', label: '更新', color: '#5eb5a6' };
 }
 
-export function activityBadge(type: number): string {
-  const info = activityVerbParts(type);
-  return `<span class="pill pill-action" style="background:${info.color}">${info.label}</span>`;
+export function optionsHtml(
+  items: ApiData[],
+  selected: unknown = '',
+  getValue: (item: ApiData) => unknown = (item) => item.id,
+  getLabel: (item: ApiData) => unknown = (item) => item.name
+): string {
+  const sel = selected == null ? '' : String(selected);
+  return items
+    .map((item) => {
+      const val = String(getValue(item) ?? '');
+      return `<option value="${esc(val)}" ${val === sel ? 'selected' : ''}>${esc(getLabel(item) ?? '')}</option>`;
+    })
+    .join('');
+}
+
+export function toggleAnchoredMenu(e: MouseEvent, html: string, minWidth = '180px'): HTMLElement | null {
+  e.stopPropagation();
+  const host = (e.currentTarget as HTMLElement).parentElement!;
+  const existing = host.querySelector('.dropdown-menu');
+  if (existing) {
+    existing.remove();
+    return null;
+  }
+  const menu = document.createElement('div');
+  menu.className = 'dropdown-menu align-right';
+  menu.style.minWidth = minWidth;
+  menu.innerHTML = html;
+  host.appendChild(menu);
+  return menu;
+}
+
+export function bindStarButtons(root: ParentNode): void {
+  root.querySelectorAll<HTMLElement>('[data-star-type]').forEach((btn) => {
+    btn.onclick = async (e: MouseEvent) => {
+      e.stopPropagation();
+      try {
+        const res = await api('/api/stars', {
+          method: 'POST',
+          body: { target_type: btn.dataset.starType, target_id: Number(btn.dataset.starId) },
+        });
+        btn.classList.add('starred');
+        const span = btn.querySelector('span');
+        if (span) span.textContent = res.count;
+      } catch (err) {
+        toast((err as ApiError).message, 'error');
+      }
+    };
+  });
+}
+
+let aiPanelPromise: Promise<typeof import('./views/ai-panel.ts')> | null = null;
+export function loadAiPanel() {
+  return (aiPanelPromise ??= import('./views/ai-panel.ts'));
+}
+export async function openAiDrawer(presetMessage: string | null | undefined = null): Promise<void> {
+  const mod = await loadAiPanel();
+  mod.toggleAiDrawer(presetMessage);
+}
+export async function clearAiIfLoaded(): Promise<void> {
+  if (!aiPanelPromise) return;
+  const mod = await aiPanelPromise;
+  mod.clearAiConversations();
 }
 
 export function navigate(path: string): void {

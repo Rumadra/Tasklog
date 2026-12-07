@@ -160,8 +160,11 @@ export const POST = defineHandler(async (c) => {
         if (linked.length > 0 && evRes.meta.last_row_id) {
           await env.DB.batch(
             linked.map((issueKey) =>
-              env.DB.prepare('INSERT OR IGNORE INTO github_event_issues (project_id, issue_key, event_id) VALUES (?, UPPER(?), ?)')
-                .bind(repoRow.project_id, issueKey, evRes.meta.last_row_id)
+              env.DB.prepare('INSERT OR IGNORE INTO github_event_issues (project_id, issue_key, event_id) VALUES (?, UPPER(?), ?)').bind(
+                repoRow.project_id,
+                issueKey,
+                evRes.meta.last_row_id
+              )
             )
           );
         }
@@ -208,8 +211,11 @@ export const POST = defineHandler(async (c) => {
       if (linked.length > 0 && evRes.meta.last_row_id) {
         await env.DB.batch(
           linked.map((issueKey) =>
-            env.DB.prepare('INSERT OR IGNORE INTO github_event_issues (project_id, issue_key, event_id) VALUES (?, UPPER(?), ?)')
-              .bind(repoRow.project_id, issueKey, evRes.meta.last_row_id)
+            env.DB.prepare('INSERT OR IGNORE INTO github_event_issues (project_id, issue_key, event_id) VALUES (?, UPPER(?), ?)').bind(
+              repoRow.project_id,
+              issueKey,
+              evRes.meta.last_row_id
+            )
           )
         );
       }

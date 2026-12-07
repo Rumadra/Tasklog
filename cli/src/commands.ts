@@ -27,7 +27,7 @@ export function findCommand(argv: readonly string[]): { op: Operation; rest: rea
 }
 
 /** The fields named by `--fields`, or undefined when the flag is absent. */
-export function wantedFields(parsed: Parsed): string[] | undefined {
+function wantedFields(parsed: Parsed): string[] | undefined {
   const given = parsed.flags.get('fields');
   if (!given) return undefined;
   return given
@@ -41,7 +41,7 @@ export function wantedFields(parsed: Parsed): string[] | undefined {
  * Turns flags and positionals into the named arguments of an operation. The project comes from `-p`,
  * from a leading positional when one more is given than the command needs, or from the default.
  */
-export function collectArguments(op: Operation, parsed: Parsed, defaultProject: string | undefined): Record<string, unknown> {
+function collectArguments(op: Operation, parsed: Parsed, defaultProject: string | undefined): Record<string, unknown> {
   const args: Record<string, unknown> = {};
   for (const { name, field } of argumentsOf(op)) {
     const given = parsed.flags.get(flagName(name));
@@ -68,7 +68,7 @@ export function collectArguments(op: Operation, parsed: Parsed, defaultProject: 
   return args;
 }
 
-export function printResult(op: Operation, data: unknown, parsed: Parsed, io: Io): void {
+function printResult(op: Operation, data: unknown, parsed: Parsed, io: Io): void {
   const fields = wantedFields(parsed);
   const all = fields?.includes('*') ?? false;
   if (flagOn(parsed, 'json')) {

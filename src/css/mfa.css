@@ -145,42 +145,7 @@
   flex-wrap: wrap;
 }
 
-.auth-card-wide {
-  max-width: 600px;
-}
-
-.auth-heading {
-  margin: 0 0 10px;
-  font-size: 16px;
-}
-
-.auth-links {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 14px;
-  font-size: 13px;
-}
-
-.auth-link-button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: #00836b;
-  cursor: pointer;
-  font-size: 13px;
-}
-
-.auth-link-button:hover {
-  text-decoration: underline;
-}
-
 .login-history-table {
   max-width: 820px;
   border: 1px solid #e5e5e5;
-}
-
-.auth-sso-note {
-  margin: 10px 0 16px;
-  text-align: center;
 }

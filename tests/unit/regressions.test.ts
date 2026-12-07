@@ -234,7 +234,9 @@ describe('server and client regressions', () => {
       assert.equal(inbox.messages.length, 1);
 
       inbox.clear();
-      sqlite.exec('UPDATE org_settings SET email_restrict_content = 0, email_hide_issue_body = 0, email_hide_comment_body = 0 WHERE id = 1');
+      sqlite.exec(
+        'UPDATE org_settings SET email_restrict_content = 0, email_hide_issue_body = 0, email_hide_comment_body = 0 WHERE id = 1'
+      );
       const satoId = (sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number }).id;
       const crlfIssue = await app.request('/api/projects/TASK/issues', {
         method: 'POST',
@@ -283,11 +285,15 @@ describe('server and client regressions', () => {
 
       const app = createRouteApp(env, { '/api/auth/password-reset': resetRoute });
       await Promise.all(
-        Array.from({ length: 5 }, () => app.request('/api/auth/password-reset', { method: 'POST', body: { email: 'sato@tasklog.example' } }))
+        Array.from({ length: 5 }, () =>
+          app.request('/api/auth/password-reset', { method: 'POST', body: { email: 'sato@tasklog.example' } })
+        )
       );
       assert.equal(inbox.messages.length, 1);
       const tokenRows = (
-        sqlite.prepare("SELECT COUNT(*) as c FROM password_reset_tokens WHERE user_id = (SELECT id FROM users WHERE user_id = 'sato')").get() as {
+        sqlite
+          .prepare("SELECT COUNT(*) as c FROM password_reset_tokens WHERE user_id = (SELECT id FROM users WHERE user_id = 'sato')")
+          .get() as {
           c: number;
         }
       ).c;
@@ -327,27 +333,46 @@ describe('server and client regressions', () => {
     const admin = { 'X-API-Key': seededApiKey(sqlite, 'admin') };
     const sato = { 'X-API-Key': seededApiKey(sqlite, 'sato') };
 
-    sqlite.prepare("INSERT INTO wikis (project_id, name, content) VALUES ((SELECT id FROM projects WHERE project_key = 'TASK'), 'Draft', 'hi')").run();
+    sqlite
+      .prepare("INSERT INTO wikis (project_id, name, content) VALUES ((SELECT id FROM projects WHERE project_key = 'TASK'), 'Draft', 'hi')")
+      .run();
     const dupWiki = await app.request('/api/projects/TASK/wikis/Draft', { method: 'PATCH', headers: admin, body: { name: 'Home' } });
     assert.equal(dupWiki.status, 409);
     const badUri = await app.request('/api/projects/TASK/wikis/100%25zz%', { headers: admin });
     assert.equal(badUri.status, 404);
 
     // Invalid colors rejected
-    assert.equal((await app.request('/api/projects/TASK/statuses', { method: 'POST', headers: admin, body: { name: 'X', color: 'red;url(x)' } })).status, 400);
-    assert.equal((await app.request('/api/projects/TASK/issue-types', { method: 'POST', headers: admin, body: { name: 'X', color: 'red' } })).status, 400);
-    assert.equal((await app.request('/api/projects', { method: 'POST', headers: admin, body: { name: 'Bad', project_key: 'BAD', icon_color: 'x;y' } })).status, 400);
+    assert.equal(
+      (await app.request('/api/projects/TASK/statuses', { method: 'POST', headers: admin, body: { name: 'X', color: 'red;url(x)' } }))
+        .status,
+      400
+    );
+    assert.equal(
+      (await app.request('/api/projects/TASK/issue-types', { method: 'POST', headers: admin, body: { name: 'X', color: 'red' } })).status,
+      400
+    );
+    assert.equal(
+      (await app.request('/api/projects', { method: 'POST', headers: admin, body: { name: 'Bad', project_key: 'BAD', icon_color: 'x;y' } }))
+        .status,
+      400
+    );
 
     // Invalid base64 rejected before buffering
     assert.equal(
-      (await app.request('/api/projects/TASK/files/upload', { method: 'POST', headers: admin, body: { filename: 'a.txt', content_base64: '!!!' } })).status,
+      (
+        await app.request('/api/projects/TASK/files/upload', {
+          method: 'POST',
+          headers: admin,
+          body: { filename: 'a.txt', content_base64: '!!!' },
+        })
+      ).status,
       400
     );
 
     // Notifications hidden after user removed from WEB
     const satoId = (sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number }).id;
     const webId = (sqlite.prepare("SELECT id FROM projects WHERE project_key = 'WEB'").get() as { id: number }).id;
-    const webIssueId = (sqlite.prepare("SELECT id FROM issues WHERE project_id = ? LIMIT 1").get(webId) as { id: number }).id;
+    const webIssueId = (sqlite.prepare('SELECT id FROM issues WHERE project_id = ? LIMIT 1').get(webId) as { id: number }).id;
     sqlite
       .prepare("INSERT INTO notifications (user_id, project_id, issue_id, reason, is_read) VALUES (?, ?, ?, 'assign', 0)")
       .run(satoId, webId, webIssueId);
@@ -360,10 +385,14 @@ describe('server and client regressions', () => {
     const packId = (sqlite.prepare("SELECT id FROM projects WHERE project_key = 'TASK'").get() as { id: number }).id;
     const folderId = (
       sqlite
-        .prepare("INSERT INTO attachments (project_id, folder_path, is_shared_file, is_folder, filename, r2_key) VALUES (?, '/', 1, 1, 'bulkdir', '') RETURNING id")
+        .prepare(
+          "INSERT INTO attachments (project_id, folder_path, is_shared_file, is_folder, filename, r2_key) VALUES (?, '/', 1, 1, 'bulkdir', '') RETURNING id"
+        )
         .get(packId) as { id: number }
     ).id;
-    const ins = sqlite.prepare("INSERT INTO attachments (project_id, folder_path, is_shared_file, is_folder, filename, r2_key) VALUES (?, '/bulkdir', 1, 0, ?, ?)");
+    const ins = sqlite.prepare(
+      "INSERT INTO attachments (project_id, folder_path, is_shared_file, is_folder, filename, r2_key) VALUES (?, '/bulkdir', 1, 0, ?, ?)"
+    );
     for (let i = 0; i < 1005; i++) ins.run(packId, `f${i}.txt`, `TASK/bulk-${i}.txt`);
     const delFolder = await app.request(`/api/attachments/${folderId}`, { method: 'DELETE', headers: admin });
     assert.equal(delFolder.status, 200);
@@ -387,7 +416,11 @@ describe('server and client regressions', () => {
       },
     });
     const sig = 'sha256=' + crypto.createHmac('sha256', 'sec').update(ghPayload).digest('hex');
-    await app.request('/api/webhooks/github', { method: 'POST', headers: { 'X-GitHub-Event': 'pull_request', 'X-Hub-Signature-256': sig }, body: JSON.parse(ghPayload) });
+    await app.request('/api/webhooks/github', {
+      method: 'POST',
+      headers: { 'X-GitHub-Event': 'pull_request', 'X-Hub-Signature-256': sig },
+      body: JSON.parse(ghPayload),
+    });
     const issue = await app.request('/api/issues/TASK-1', { headers: admin });
     const ev = issue.data.githubEvents.find((e: { ref_number: number }) => e.ref_number === 7);
     assert.equal(ev.state, 'open');
@@ -395,15 +428,33 @@ describe('server and client regressions', () => {
 
     // Guest cannot delete another user's document, but can delete their own
     const guestId = (
-      sqlite.prepare("INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('g1', 'g1@example.com', 'G', '', 'guest', 'active') RETURNING id").get() as {
+      sqlite
+        .prepare(
+          "INSERT INTO users (user_id, email, name, password_hash, role, status) VALUES ('g1', 'g1@example.com', 'G', '', 'guest', 'active') RETURNING id"
+        )
+        .get() as {
         id: number;
       }
     ).id;
     sqlite.prepare("INSERT INTO project_members (project_id, user_id, role) VALUES (?, ?, 'member')").run(packId, guestId);
     const guestHeaders = { 'X-API-Key': issueApiKey(sqlite, guestId) };
-    const satoDoc = await app.request('/api/projects/TASK/documents', { method: 'POST', headers: sato, body: { title: 'S', content: 'x' } });
-    const guestDoc = await app.request('/api/projects/TASK/documents', { method: 'POST', headers: guestHeaders, body: { title: 'G', content: 'x' } });
-    assert.equal((await app.request(`/api/projects/TASK/documents/${satoDoc.data.document.id}`, { method: 'DELETE', headers: guestHeaders })).status, 403);
-    assert.equal((await app.request(`/api/projects/TASK/documents/${guestDoc.data.document.id}`, { method: 'DELETE', headers: guestHeaders })).status, 200);
+    const satoDoc = await app.request('/api/projects/TASK/documents', {
+      method: 'POST',
+      headers: sato,
+      body: { title: 'S', content: 'x' },
+    });
+    const guestDoc = await app.request('/api/projects/TASK/documents', {
+      method: 'POST',
+      headers: guestHeaders,
+      body: { title: 'G', content: 'x' },
+    });
+    assert.equal(
+      (await app.request(`/api/projects/TASK/documents/${satoDoc.data.document.id}`, { method: 'DELETE', headers: guestHeaders })).status,
+      403
+    );
+    assert.equal(
+      (await app.request(`/api/projects/TASK/documents/${guestDoc.data.document.id}`, { method: 'DELETE', headers: guestHeaders })).status,
+      200
+    );
   });
 });

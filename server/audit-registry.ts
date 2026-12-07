@@ -68,8 +68,25 @@ function settingRemoved(action: string, label: string): AuditEntry {
   return { category: 'project', action, target: (s) => inProject(s, numbered(label, s.params.id)) };
 }
 
-const projectUpdated: AuditEntry = { category: 'project', action: 'プロジェクト設定を更新', target: projectOf };
-const projectDeleted: AuditEntry = { category: 'project', action: 'プロジェクトを削除', target: projectOf };
+const proj = (action: AuditEntry['action'], target = projectOf, readsBody?: true): AuditEntry => ({
+  category: 'project',
+  action,
+  target,
+  ...(readsBody ? { readsBody } : {}),
+});
+const issueEntry = (action: AuditEntry['action'], target = issueOf): AuditEntry => ({ category: 'issue', action, target });
+
+const PROJECT_SETTINGS: [string, string, string, string, string][] = [
+  ['categories', 'カテゴリーを追加', 'カテゴリーを削除', 'カテゴリー', 'category'],
+  ['custom-fields', 'カスタム属性を追加', 'カスタム属性を削除', 'カスタム属性', 'customField'],
+  ['issue-types', '種別を追加', '種別を削除', '種別', 'issueType'],
+  ['statuses', '状態を追加', '状態を削除', '状態', 'status'],
+  ['milestones', 'マイルストーンを追加', 'マイルストーンを削除', 'マイルストーン', 'milestone'],
+  ['templates', '課題テンプレートを追加', '課題テンプレートを削除', 'テンプレート', 'template'],
+];
+
+const projectUpdated = proj('プロジェクト設定を更新');
+const projectDeleted = proj('プロジェクトを削除');
 
 /**
  * The audit log entry of every state-changing API route that does not record its own, keyed by `METHOD pattern`
@@ -79,75 +96,39 @@ const projectDeleted: AuditEntry = { category: 'project', action: 'プロジェ�
  * listed here nor exempt below.
  */
 export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
-  'POST /api/projects': { category: 'project', action: 'プロジェクトを作成', target: projectOf },
+  'POST /api/projects': proj('プロジェクトを作成'),
   'PATCH /api/projects/:key': projectUpdated,
   'DELETE /api/projects/:key': projectDeleted,
   // The catch-all forwards `/api/projects/:key/` (trailing slash) to the project handlers and answers 404 otherwise.
   'PATCH /api/projects/:key/*': projectUpdated,
   'DELETE /api/projects/:key/*': projectDeleted,
-  'POST /api/projects/:key/members': {
-    category: 'project',
-    action: (s) => (s.body.team_id === undefined ? 'プロジェクトメンバーを追加' : 'チームのメンバーをプロジェクトに追加'),
-    target: (s) =>
+  'POST /api/projects/:key/members': proj(
+    (s) => (s.body.team_id === undefined ? 'プロジェクトメンバーを追加' : 'チームのメンバーをプロジェクトに追加'),
+    (s) =>
       inProject(s, s.body.team_id === undefined ? numbered('メンバー', s.body.user_id) : named('チーム', s.result?.team, s.body.team_id)),
-    readsBody: true,
-  },
-  'DELETE /api/projects/:key/members/:id': {
-    category: 'project',
-    action: 'プロジェクトメンバーを削除',
-    target: (s) => inProject(s, numbered('メンバー', s.params.id)),
-  },
-  'POST /api/projects/:key/categories': settingAdded('カテゴリーを追加', 'カテゴリー', 'category'),
-  'DELETE /api/projects/:key/categories/:id': settingRemoved('カテゴリーを削除', 'カテゴリー'),
-  'POST /api/projects/:key/custom-fields': settingAdded('カスタム属性を追加', 'カスタム属性', 'customField'),
-  'DELETE /api/projects/:key/custom-fields/:id': settingRemoved('カスタム属性を削除', 'カスタム属性'),
-  'POST /api/projects/:key/issue-types': settingAdded('種別を追加', '種別', 'issueType'),
-  'DELETE /api/projects/:key/issue-types/:id': settingRemoved('種別を削除', '種別'),
-  'POST /api/projects/:key/statuses': settingAdded('状態を追加', '状態', 'status'),
-  'DELETE /api/projects/:key/statuses/:id': settingRemoved('状態を削除', '状態'),
-  'POST /api/projects/:key/milestones': settingAdded('マイルストーンを追加', 'マイルストーン', 'milestone'),
-  'DELETE /api/projects/:key/milestones/:id': settingRemoved('マイルストーンを削除', 'マイルストーン'),
-  'POST /api/projects/:key/templates': settingAdded('課題テンプレートを追加', 'テンプレート', 'template'),
-  'DELETE /api/projects/:key/templates/:id': settingRemoved('課題テンプレートを削除', 'テンプレート'),
+    true
+  ),
+  'DELETE /api/projects/:key/members/:id': proj('プロジェクトメンバーを削除', (s) => inProject(s, numbered('メンバー', s.params.id))),
+  ...Object.fromEntries(
+    PROJECT_SETTINGS.flatMap(([slug, addAction, delAction, label, field]) => [
+      [`POST /api/projects/:key/${slug}`, settingAdded(addAction, label, field)],
+      [`DELETE /api/projects/:key/${slug}/:id`, settingRemoved(delAction, label)],
+    ])
+  ),
 
-  'POST /api/projects/:key/issues': { category: 'issue', action: '課題を追加', target: issueOf },
-  'PATCH /api/issues/:key': { category: 'issue', action: '課題を更新', target: issueOf },
-  'DELETE /api/issues/:key': { category: 'issue', action: '課題を削除', target: issueOf },
-  'POST /api/issues/:key/comments': {
-    category: 'issue',
-    action: 'コメントを追加',
-    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.result?.commentId)}`,
-  },
-  'PATCH /api/issues/:key/comments/:id': {
-    category: 'issue',
-    action: 'コメントを編集',
-    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`,
-  },
-  'DELETE /api/issues/:key/comments/:id': {
-    category: 'issue',
-    action: 'コメントを削除',
-    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`,
-  },
-  'POST /api/issues/:key/relations': {
-    category: 'issue',
-    action: '関連課題を追加',
-    target: (s) => `${issueOf(s)} / 関連 ${text(s.result?.related?.issue_key)}`,
-  },
-  'DELETE /api/issues/:key/relations/:id': {
-    category: 'issue',
-    action: '関連課題を削除',
-    target: (s) => `${issueOf(s)} / ${numbered('関連', s.params.id)}`,
-  },
-  'POST /api/projects/:key/issues/batch': {
-    category: 'issue',
-    action: '課題を一括登録',
-    target: (s) => inProject(s, `${text(s.result?.created)}件`),
-  },
-  'POST /api/projects/:key/issues/bulk': {
-    category: 'issue',
-    action: (s) => (s.result?.deleted === undefined ? '課題を一括更新' : '課題を一括削除'),
-    target: (s) => inProject(s, `${text(s.result?.deleted ?? s.result?.updated)}件`),
-  },
+  'POST /api/projects/:key/issues': issueEntry('課題を追加'),
+  'PATCH /api/issues/:key': issueEntry('課題を更新'),
+  'DELETE /api/issues/:key': issueEntry('課題を削除'),
+  'POST /api/issues/:key/comments': issueEntry('コメントを追加', (s) => `${issueOf(s)} / ${numbered('コメント', s.result?.commentId)}`),
+  'PATCH /api/issues/:key/comments/:id': issueEntry('コメントを編集', (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`),
+  'DELETE /api/issues/:key/comments/:id': issueEntry('コメントを削除', (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`),
+  'POST /api/issues/:key/relations': issueEntry('関連課題を追加', (s) => `${issueOf(s)} / 関連 ${text(s.result?.related?.issue_key)}`),
+  'DELETE /api/issues/:key/relations/:id': issueEntry('関連課題を削除', (s) => `${issueOf(s)} / ${numbered('関連', s.params.id)}`),
+  'POST /api/projects/:key/issues/batch': issueEntry('課題を一括登録', (s) => inProject(s, `${text(s.result?.created)}件`)),
+  'POST /api/projects/:key/issues/bulk': issueEntry(
+    (s) => (s.result?.deleted === undefined ? '課題を一括更新' : '課題を一括削除'),
+    (s) => inProject(s, `${text(s.result?.deleted ?? s.result?.updated)}件`)
+  ),
 
   'POST /api/projects/:key/wikis': { category: 'wiki', action: 'Wikiページを作成', target: (s) => inProject(s, wikiOf(s)) },
   'PATCH /api/projects/:key/wikis/:wiki{.+}': { category: 'wiki', action: 'Wikiページを更新', target: (s) => inProject(s, wikiOf(s)) },

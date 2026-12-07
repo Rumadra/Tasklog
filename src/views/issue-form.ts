@@ -1,336 +1,7 @@
-import { api, state, esc, safeColor, toast, openModal, navigate, avatarHtml, ICONS } from '../api.ts';
+import { api, state, esc, safeColor, toast, openModal, navigate, optionsHtml, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
-import { renderMarkdown } from '../markdown.ts';
-import { runAiReview } from './ai-panel.ts';
+import { bindMarkdownToolbar, bindNotifyChips, renderMarkdownToolbarHtml, renderNotifyChipsHtml } from '../markdown.ts';
 import { customFieldRowsHtml, takeCustomFieldValues } from './custom-fields.ts';
-
-interface UploadOpts {
-  projectKey?: string;
-  issueId?: ApiData;
-  wikiId?: ApiData;
-  onUploaded?: (att: ApiData) => void;
-}
-
-export function insertMarkdownSyntax(ta: HTMLTextAreaElement, before: string, after = '') {
-  const start = ta.selectionStart;
-  const end = ta.selectionEnd;
-  const sel = ta.value.slice(start, end);
-  ta.value = ta.value.slice(0, start) + before + sel + after + ta.value.slice(end);
-  ta.focus();
-  ta.selectionStart = start + before.length;
-  ta.selectionEnd = start + before.length + sel.length;
-}
-
-export function renderNotifyChipsHtml(members: ApiData[] = [], selectedIds: Set<number> = new Set(), prefix = 'notify') {
-  const list = members.filter((m: ApiData) => m.id !== state.user?.id);
-  if (list.length === 0) {
-    return `<span class="text-xs text-muted">通知可能な他メンバーがいません</span>`;
-  }
-  return `
-    <div class="notify-chips" data-notify-group="${esc(prefix)}">
-      ${list
-        .map(
-          (m: ApiData) => `
-        <button type="button" class="notify-chip ${selectedIds.has(m.id) ? 'selected' : ''}" data-notify-uid="${m.id}">
-          ${avatarHtml(m.name, m.avatar_color, 'avatar-sm')}
-          <span>${esc(m.name)}</span>
-        </button>
-      `
-        )
-        .join('')}
-    </div>
-  `;
-}
-
-export function bindNotifyChips(root: HTMLElement, selectedIds: Set<number>) {
-  root.querySelectorAll<HTMLElement>('[data-notify-uid]').forEach((btn) => {
-    btn.onclick = () => {
-      const uid = Number(btn.dataset.notifyUid);
-      if (selectedIds.has(uid)) {
-        selectedIds.delete(uid);
-        btn.classList.remove('selected');
-      } else {
-        selectedIds.add(uid);
-        btn.classList.add('selected');
-      }
-    };
-  });
-}
-
-async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId = null }: UploadOpts) {
-  if (!projectKey) {
-    toast('アップロード先のプロジェクトが特定できません', 'error');
-    return null;
-  }
-  const fd = new FormData();
-  fd.append('file', file);
-  if (issueId) fd.append('issue_id', String(issueId));
-  if (wikiId) fd.append('wiki_id', String(wikiId));
-  // Without an issue or page yet, the file is kept out of the shared files and attached when the issue or page is saved.
-  if (!issueId && !wikiId) fd.append('inline', '1');
-  toast(`${file.name} をアップロード中...`);
-  const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, {
-    method: 'POST',
-    body: fd,
-  });
-  return res.attachment;
-}
-
-function attachMentionAutocomplete(root: HTMLElement, ta: HTMLTextAreaElement, members: ApiData[] = []) {
-  if (members.length === 0) return { openPicker: () => {} };
-  let popup: HTMLDivElement | null = null;
-  let activeIdx = 0;
-  let currentMatches: ApiData[] = [];
-  let triggerStart = -1;
-
-  const closePopup = () => {
-    if (popup) {
-      popup.remove();
-      popup = null;
-    }
-    triggerStart = -1;
-    currentMatches = [];
-  };
-
-  const applySelection = (member: ApiData) => {
-    if (!member) return;
-    const pos = ta.selectionStart;
-    const start = triggerStart >= 0 ? triggerStart : pos;
-    const before = ta.value.slice(0, start);
-    const after = ta.value.slice(pos);
-    const inserted = `@${member.user_id} `;
-    ta.value = before + inserted + after;
-    const nextPos = before.length + inserted.length;
-    ta.focus();
-    ta.selectionStart = nextPos;
-    ta.selectionEnd = nextPos;
-    closePopup();
-  };
-
-  const renderPopup = (query: string) => {
-    const q = query.toLowerCase();
-    currentMatches = members
-      .filter(
-        (m: ApiData) =>
-          (m.name || '').toLowerCase().includes(q) ||
-          (m.user_id || '').toLowerCase().includes(q) ||
-          (m.email || '').toLowerCase().includes(q)
-      )
-      .slice(0, 8);
-    if (currentMatches.length === 0) {
-      closePopup();
-      return;
-    }
-    if (activeIdx >= currentMatches.length) activeIdx = 0;
-    if (!popup) {
-      popup = document.createElement('div');
-      popup.className = 'mention-popup';
-      root.appendChild(popup);
-    }
-    popup.innerHTML = currentMatches
-      .map(
-        (m: ApiData, idx: number) => `
-      <button type="button" class="mention-option ${idx === activeIdx ? 'active' : ''}" data-mention-idx="${idx}">
-        ${avatarHtml(m.name, m.avatar_color, 'avatar-sm')}
-        <div style="min-width:0;flex:1;">
-          <div style="font-weight:600;line-height:1.2;">${esc(m.name)}</div>
-          <div class="text-xs text-muted">@${esc(m.user_id)}</div>
-        </div>
-      </button>
-    `
-      )
-      .join('');
-    popup.querySelectorAll<HTMLElement>('[data-mention-idx]').forEach((btn) => {
-      btn.onmousedown = (ev: MouseEvent) => {
-        ev.preventDefault();
-        applySelection(currentMatches[Number(btn.dataset.mentionIdx)]);
-      };
-    });
-  };
-
-  const checkTrigger = () => {
-    const pos = ta.selectionStart;
-    const before = ta.value.slice(0, pos);
-    const m = before.match(/(^|[\s(])@([a-zA-Z0-9_.-]*)$/);
-    if (m) {
-      triggerStart = pos - m[2].length - 1;
-      activeIdx = 0;
-      renderPopup(m[2]);
-    } else {
-      closePopup();
-    }
-  };
-
-  ta.addEventListener('input', checkTrigger);
-  ta.addEventListener('blur', () => setTimeout(closePopup, 150));
-  ta.addEventListener('keydown', (e: KeyboardEvent) => {
-    if (!popup || currentMatches.length === 0) return;
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      activeIdx = (activeIdx + 1) % currentMatches.length;
-      renderPopup(ta.value.slice(triggerStart + 1, ta.selectionStart));
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      activeIdx = (activeIdx - 1 + currentMatches.length) % currentMatches.length;
-      renderPopup(ta.value.slice(triggerStart + 1, ta.selectionStart));
-    } else if (e.key === 'Enter' || e.key === 'Tab') {
-      e.preventDefault();
-      applySelection(currentMatches[activeIdx]);
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      closePopup();
-    }
-  });
-
-  return {
-    openPicker: () => {
-      insertMarkdownSyntax(ta, '@');
-      checkTrigger();
-    },
-  };
-}
-
-/** What `runAiReview` is told it reviews, by toolbar prefix. */
-const AI_REVIEW_TARGETS: Record<string, string> = { issue: 'issue', cm: 'comment', wiki: 'wiki', doc: 'document' };
-
-/** `mention` adds the @ button; only issues and comments notify the users they mention. */
-export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true } = {}) {
-  return `
-    <div class="md-toolbar">
-      <div class="md-toolbar-group">
-        ${mention ? '<button type="button" class="md-tool-btn" data-md-act="mention" title="メンバーにメンション (@)">@</button>' : ''}
-        <button type="button" class="md-tool-btn" data-md-act="image" title="画像・ファイルをアップロード挿入（コピペ/D&Dも対応）">${ICONS.image}</button>
-        <input type="file" id="${prefix}-inline-upload" style="display:none;" multiple />
-        <button type="button" class="md-tool-btn" data-md-act="toggle" title="折りたたみトグル (:::details)">${ICONS.sliders}</button>
-      </div>
-      <div class="md-toolbar-group">
-        <button type="button" class="btn-pill ai-pill" style="height:24px;padding:0 9px;font-size:11px;margin-right:4px;" id="${prefix}-ai-review-btn">${ICONS.sparkle} AIレビュー</button>
-        <button type="button" class="md-tool-btn" data-md-act="bold" title="太字"><strong>B</strong></button>
-        <button type="button" class="md-tool-btn" data-md-act="italic" title="斜体"><em>I</em></button>
-        <button type="button" class="md-tool-btn" data-md-act="strike" title="打ち消し線"><s>S</s></button>
-        <button type="button" class="md-tool-btn" data-md-act="ul" title="箇条書き">•≡</button>
-        <button type="button" class="md-tool-btn" data-md-act="ol" title="番号付きリスト">1.</button>
-        <button type="button" class="md-tool-btn" data-md-act="task" title="チェックリスト">${ICONS.checkSquare}</button>
-        <button type="button" class="md-tool-btn" data-md-act="table" title="テーブル">⊞</button>
-        <button type="button" class="md-tool-btn" data-md-act="quote" title="引用">${ICONS.quote}</button>
-        <button type="button" class="md-tool-btn" data-md-act="code" title="コードブロック">{}</button>
-        <button type="button" class="md-tool-btn" data-md-act="link" title="リンク">${ICONS.link}</button>
-        <button type="button" class="btn btn-xs" style="margin-left:4px;" id="${prefix}-toggle-preview">プレビュー</button>
-      </div>
-    </div>
-  `;
-}
-
-export function bindMarkdownToolbar(
-  root: HTMLElement,
-  ta: HTMLTextAreaElement,
-  previewEl: HTMLElement | null,
-  prefix = 'md',
-  members: ApiData[] = [],
-  uploadOpts: UploadOpts = {}
-) {
-  let previewMode = false;
-  const projectKey = uploadOpts.projectKey || state.projectMeta?.project?.project_key || '';
-  const mentionCtrl = attachMentionAutocomplete(root, ta, members);
-
-  const handleFilesInsert = async (files: File[]) => {
-    for (const file of files) {
-      try {
-        const att = await uploadEditorFile(file, {
-          projectKey,
-          issueId: uploadOpts.issueId || null,
-          wikiId: uploadOpts.wikiId || null,
-        });
-        if (!att) continue;
-        const url = `/api/attachments/${att.id}/download`;
-        const isImg = (file.type || '').startsWith('image/');
-        insertMarkdownSyntax(ta, isImg ? `\n![${att.filename}](${url})\n` : `\n[${att.filename}](${url})\n`);
-        toast(`${att.filename} をアップロードしました`);
-        if (uploadOpts.onUploaded) uploadOpts.onUploaded(att);
-      } catch (err) {
-        toast((err as Error).message, 'error');
-      }
-    }
-  };
-
-  // Clipboard image paste (Cmd+V / Ctrl+V)
-  ta.addEventListener('paste', (e: ClipboardEvent) => {
-    const items = [...(e.clipboardData?.items || [])];
-    const imageFiles = items
-      .filter((it: DataTransferItem) => it.kind === 'file' && it.type.startsWith('image/'))
-      .map((it: DataTransferItem) => it.getAsFile())
-      .filter(Boolean) as File[];
-    if (imageFiles.length > 0 && projectKey) {
-      e.preventDefault();
-      handleFilesInsert(imageFiles);
-    }
-  });
-
-  // Drag & drop files/images onto editor box
-  root.addEventListener('dragover', (e: DragEvent) => {
-    if (e.dataTransfer?.types.includes('Files')) {
-      e.preventDefault();
-      root.classList.add('drop-active');
-    }
-  });
-  root.addEventListener('dragleave', () => root.classList.remove('drop-active'));
-  root.addEventListener('drop', (e: DragEvent) => {
-    root.classList.remove('drop-active');
-    const files = [...(e.dataTransfer?.files || [])];
-    if (files.length > 0 && projectKey) {
-      e.preventDefault();
-      handleFilesInsert(files);
-    }
-  });
-
-  const fileIn = root.querySelector<HTMLInputElement>(`#${prefix}-inline-upload`);
-  if (fileIn) {
-    fileIn.onchange = async () => {
-      const files = [...(fileIn.files || [])];
-      if (files.length > 0) await handleFilesInsert(files);
-      fileIn.value = '';
-    };
-  }
-
-  root.querySelectorAll<HTMLElement>('[data-md-act]').forEach((btn) => {
-    btn.onclick = () => {
-      const act = btn.dataset.mdAct;
-      if (act === 'bold') insertMarkdownSyntax(ta, '**', '**');
-      else if (act === 'italic') insertMarkdownSyntax(ta, '*', '*');
-      else if (act === 'strike') insertMarkdownSyntax(ta, '~~', '~~');
-      else if (act === 'ul') insertMarkdownSyntax(ta, '\n- ');
-      else if (act === 'ol') insertMarkdownSyntax(ta, '\n1. ');
-      else if (act === 'task') insertMarkdownSyntax(ta, '\n- [ ] ');
-      else if (act === 'quote') insertMarkdownSyntax(ta, '\n> ');
-      else if (act === 'code') insertMarkdownSyntax(ta, '\n```\n', '\n```\n');
-      else if (act === 'link') insertMarkdownSyntax(ta, '[リンクテキスト](https://', ')');
-      else if (act === 'table') insertMarkdownSyntax(ta, '\n| 列1 | 列2 |\n| --- | --- |\n| 値1 | 値2 |\n');
-      else if (act === 'toggle') insertMarkdownSyntax(ta, '\n:::details 詳細タイトル\n', '\n:::\n');
-      else if (act === 'image') fileIn?.click();
-      else if (act === 'mention') mentionCtrl.openPicker();
-    };
-  });
-
-  const aiBtn = root.querySelector<HTMLElement>(`#${prefix}-ai-review-btn`);
-  if (aiBtn) aiBtn.onclick = () => runAiReview(ta, AI_REVIEW_TARGETS[prefix] || 'comment');
-
-  const toggleBtn = root.querySelector<HTMLElement>(`#${prefix}-toggle-preview`);
-  if (toggleBtn && previewEl) {
-    toggleBtn.onclick = () => {
-      previewMode = !previewMode;
-      if (previewMode) {
-        previewEl.innerHTML = renderMarkdown(ta.value || '（内容なし）');
-        ta.style.display = 'none';
-        previewEl.style.display = 'block';
-        toggleBtn.textContent = '編集に戻る';
-      } else {
-        ta.style.display = 'block';
-        previewEl.style.display = 'none';
-        toggleBtn.textContent = 'プレビュー';
-      }
-    };
-  }
-}
 
 export async function renderIssueForm(container: HTMLElement, projectKey: string, editIssueKey: string | null = null) {
   const meta = state.projectMeta;
@@ -384,12 +55,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
           <div class="flex items-center gap-3 mb-2" style="flex-wrap:wrap;">
             <div style="width:210px;">
               <select class="form-control" name="issue_type_id" id="form-type-sel" aria-label="種別">
-                ${meta.issueTypes
-                  .map(
-                    (t: ApiData) =>
-                      `<option value="${t.id}" ${Number(existing?.issue_type_id) === t.id ? 'selected' : ''}>${esc(t.name)}</option>`
-                  )
-                  .join('')}
+                ${optionsHtml(meta.issueTypes, existing?.issue_type_id)}
               </select>
             </div>
             ${
@@ -398,7 +64,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                     <span class="text-xs text-muted" style="display:inline-flex;align-items:center;gap:4px;">${ICONS.template} テンプレート:</span>
                     <select class="form-control" id="form-template-sel" style="width:220px;">
                       <option value="">テンプレートを選択して適用...</option>
-                      ${templates.map((t: ApiData) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+                      ${optionsHtml(templates)}
                     </select>
                   </div>`
                 : ''
@@ -449,12 +115,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                   <div class="issue-meta-val">
                     <select class="form-control" name="assignee_id" id="form-assignee-sel">
                       <option value=""></option>
-                      ${meta.members
-                        .map(
-                          (m: ApiData) =>
-                            `<option value="${m.id}" ${Number(existing?.assignee_id) === m.id ? 'selected' : ''}>${esc(m.name)}</option>`
-                        )
-                        .join('')}
+                      ${optionsHtml(meta.members, existing?.assignee_id)}
                     </select>
                     <button type="button" class="btn-pill" id="assign-me-btn" style="flex-shrink:0;">${ICONS.me} 私が担当</button>
                   </div>
@@ -464,12 +125,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                   <span class="issue-meta-label">優先度</span>
                   <div class="issue-meta-val">
                     <select class="form-control" name="priority_id" id="form-priority-sel">
-                      ${state.priorities
-                        .map(
-                          (p) =>
-                            `<option value="${p.id}" ${(existing?.priority_id || 3) === p.id ? 'selected' : ''}>${esc(p.name)}</option>`
-                        )
-                        .join('')}
+                      ${optionsHtml(state.priorities, existing?.priority_id || 3)}
                     </select>
                   </div>
                 </div>
@@ -479,12 +135,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                   <div class="issue-meta-val">
                     <select class="form-control" name="milestone_id" id="form-ms-sel">
                       <option value=""></option>
-                      ${meta.milestones
-                        .map(
-                          (m: ApiData) =>
-                            `<option value="${m.id}" ${Number(existing?.milestone_id) === m.id ? 'selected' : ''}>${esc(m.name)}</option>`
-                        )
-                        .join('')}
+                      ${optionsHtml(meta.milestones, existing?.milestone_id)}
                     </select>
                     <button type="button" class="btn-circle" id="quick-add-ms" title="マイルストーンを追加">+</button>
                   </div>
@@ -495,12 +146,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                   <div class="issue-meta-val">
                     <select class="form-control" name="category_id" id="form-cat-sel">
                       <option value=""></option>
-                      ${meta.categories
-                        .map(
-                          (c: ApiData) =>
-                            `<option value="${c.id}" ${Number(existing?.category_id) === c.id ? 'selected' : ''}>${esc(c.name)}</option>`
-                        )
-                        .join('')}
+                      ${optionsHtml(meta.categories, existing?.category_id)}
                     </select>
                     <button type="button" class="btn-circle" id="quick-add-cat" title="カテゴリーを追加">+</button>
                   </div>
@@ -758,13 +404,15 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       payload.custom_fields = takeCustomFieldValues(payload);
       const addRelations = async (issueKey: string) => {
         const failed: string[] = [];
-        for (const rk of relatedIssueKeys) {
-          try {
-            await api(`/api/issues/${encodeURIComponent(issueKey)}/relations`, { method: 'POST', body: { related_issue_key: rk } });
-          } catch (err) {
-            failed.push(`${rk} (${(err as Error).message})`);
-          }
-        }
+        await Promise.all(
+          relatedIssueKeys.map(async (rk) => {
+            try {
+              await api(`/api/issues/${encodeURIComponent(issueKey)}/relations`, { method: 'POST', body: { related_issue_key: rk } });
+            } catch (err) {
+              failed.push(`${rk} (${(err as Error).message})`);
+            }
+          })
+        );
         if (failed.length > 0) toast(`関連課題を追加できませんでした: ${failed.join(', ')}`, 'error');
       };
       try {
@@ -775,13 +423,15 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
           navigate(`/view/${existing.issue_key}`);
         } else {
           const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues`, { method: 'POST', body: payload });
-          await addRelations(res.issue.issue_key);
-          for (const f of pendingFiles) {
-            const up = new FormData();
-            up.append('file', f);
-            up.append('issue_id', String(res.issue.id));
-            await api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, { method: 'POST', body: up });
-          }
+          await Promise.all([
+            addRelations(res.issue.issue_key),
+            ...pendingFiles.map((f) => {
+              const up = new FormData();
+              up.append('file', f);
+              up.append('issue_id', String(res.issue.id));
+              return api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, { method: 'POST', body: up });
+            }),
+          ]);
           toast(`課題 ${res.issue.issue_key} を登録しました`);
           navigate(`/view/${res.issue.issue_key}`);
         }

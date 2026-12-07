@@ -1,8 +1,8 @@
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { apiContext, apiNotFound, rawParam } from '#server/context.ts';
-import { recordActivity, trackRecent } from '#server/db.ts';
-import { deleteStoredFiles } from '#server/files.ts';
+import { recordActivity } from '#server/db.ts';
+import { claimInlineAttachments, deleteStoredFiles } from '#server/files.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
 import { featureDisabled, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
@@ -45,20 +45,29 @@ export const GET = defineHandler(async (c) => {
   const { denied, user, wiki } = await requireWiki(c);
   if (denied) return denied;
 
-  await trackRecent(env.DB, user.id, 'wiki', wiki.id);
-  const [revs, attachments, starRow, creator, updater] = await Promise.all([
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `INSERT INTO recently_viewed (user_id, target_type, target_id, viewed_at)
+       VALUES (?, 'wiki', ?, ?)
+       ON CONFLICT(user_id, target_type, target_id) DO UPDATE SET viewed_at = excluded.viewed_at`
+    ).bind(user.id, wiki.id, nowSql()),
     env.DB.prepare(
       `SELECT r.*, u.name as updated_by_name
          FROM wiki_revisions r LEFT JOIN users u ON u.id = r.updated_by
          WHERE r.wiki_id = ? ORDER BY r.version DESC LIMIT 30`
-    )
-      .bind(wiki.id)
-      .all<WikiRevisionRow & { updated_by_name: string | null }>(),
-    env.DB.prepare('SELECT * FROM attachments WHERE wiki_id = ? ORDER BY created_at DESC').bind(wiki.id).all<AttachmentRow>(),
-    env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'wiki' AND target_id = ?").bind(wiki.id).first<{ c: number }>(),
-    wiki.created_by ? env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.created_by).first<Pick<UserRow, 'name'>>() : null,
-    wiki.updated_by ? env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.updated_by).first<Pick<UserRow, 'name'>>() : null,
-  ]);
+    ).bind(wiki.id),
+    env.DB.prepare('SELECT * FROM attachments WHERE wiki_id = ? ORDER BY created_at DESC').bind(wiki.id),
+    env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'wiki' AND target_id = ?").bind(wiki.id),
+  ];
+  if (wiki.created_by) stmts.push(env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.created_by));
+  if (wiki.updated_by) stmts.push(env.DB.prepare('SELECT name FROM users WHERE id = ?').bind(wiki.updated_by));
+  const batchRes = await env.DB.batch(stmts);
+  const revs = batchRes[1].results as (WikiRevisionRow & { updated_by_name: string | null })[];
+  const attachments = batchRes[2].results as AttachmentRow[];
+  const starRow = batchRes[3].results[0] as { c: number } | undefined;
+  let idx = 4;
+  const creator = wiki.created_by ? (batchRes[idx++].results[0] as Pick<UserRow, 'name'> | undefined) : null;
+  const updater = wiki.updated_by ? (batchRes[idx].results[0] as Pick<UserRow, 'name'> | undefined) : null;
   return json({
     wiki: {
       ...wiki,
@@ -67,8 +76,8 @@ export const GET = defineHandler(async (c) => {
       created_by_name: creator?.name || '',
       updated_by_name: updater?.name || '',
     },
-    revisions: revs.results,
-    attachments: attachments.results,
+    revisions: revs,
+    attachments,
   });
 });
 
@@ -98,13 +107,22 @@ export const PATCH = defineHandler(async (c) => {
   const nextVersion = (wiki.version || 1) + 1;
   const now = nowSql();
 
-  await env.DB.prepare('UPDATE wikis SET name = ?, content = ?, tags_json = ?, version = ?, updated_by = ?, updated_at = ? WHERE id = ?')
-    .bind(nextName, nextContent, JSON.stringify(nextTags), nextVersion, user.id, now, wiki.id)
-    .run();
-
-  await env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(wiki.id, nextVersion, nextName, nextContent, user.id, now)
-    .run();
+  const [updRes] = await env.DB.batch([
+    env.DB.prepare(
+      'UPDATE wikis SET name = ?, content = ?, tags_json = ?, version = ?, updated_by = ?, updated_at = ? WHERE id = ? RETURNING *'
+    ).bind(nextName, nextContent, JSON.stringify(nextTags), nextVersion, user.id, now, wiki.id),
+    env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(
+      wiki.id,
+      nextVersion,
+      nextName,
+      nextContent,
+      user.id,
+      now
+    ),
+  ]);
+  if (body.content !== undefined) {
+    await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: String(body.content), wikiId: wiki.id });
+  }
 
   await recordActivity(env.DB, {
     projectId: project.id,
@@ -120,7 +138,7 @@ export const PATCH = defineHandler(async (c) => {
     payload: { wiki_id: wiki.id, wiki_name: nextName, version: nextVersion },
   });
 
-  const updated = await env.DB.prepare('SELECT * FROM wikis WHERE id = ?').bind(wiki.id).first<WikiRow>();
+  const updated = updRes.results[0] as WikiRow | undefined;
   return json({ wiki: { ...updated, tags: nextTags } });
 });
 

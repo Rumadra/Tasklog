@@ -140,7 +140,7 @@ export function patchChanges(body: Record<string, unknown>): UserChanges | null 
 }
 
 /** The display name the changes describe, family name first as Japanese names are written. */
-export function changedName(changes: UserChanges): string | undefined {
+function changedName(changes: UserChanges): string | undefined {
   return changes.name || [changes.familyName, changes.givenName].filter(Boolean).join(' ') || undefined;
 }
 

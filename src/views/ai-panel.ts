@@ -10,9 +10,11 @@ interface ChatMessage {
 
 /** One conversation per project, and one for the whole space; the AI answers from the project it is opened in. */
 const conversations = new Map<string, ChatMessage[]>();
+let cachedPrompts: ApiData[] | null = null;
 
 export function clearAiConversations() {
   conversations.clear();
+  cachedPrompts = null;
   document.getElementById('ai-assistant-drawer')?.remove();
 }
 
@@ -31,16 +33,19 @@ export function toggleAiDrawer(presetMessage: string | null | undefined = null) 
   renderAiDrawerContent(drawer, presetMessage);
 }
 
-async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string | null = null) {
+async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string | null = null, refreshPrompts = false) {
   const projectKey = state.projectMeta?.project?.project_key || '';
   const chatMessages = conversations.get(projectKey) ?? [];
   conversations.set(projectKey, chatMessages);
-  let prompts: ApiData[] = [];
-  try {
-    const pRes = await api('/api/ai/prompts');
-    prompts = pRes.prompts || [];
-  } catch (err) {
-    console.warn('Saved AI prompts are unavailable:', err);
+  let prompts: ApiData[] = cachedPrompts ?? [];
+  if (!cachedPrompts || refreshPrompts) {
+    try {
+      const pRes = await api('/api/ai/prompts');
+      prompts = cachedPrompts = pRes.prompts || [];
+    } catch (err) {
+      console.warn('Saved AI prompts are unavailable:', err);
+      cachedPrompts = prompts;
+    }
   }
 
   const quickPresets = ['今週の進捗レポートをまとめて', '遅延・リスクのある課題を抽出して', '担当者ごとの進行中タスクを整理して'];
@@ -153,7 +158,7 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
   drawer.querySelectorAll<HTMLElement>('[data-del-prompt]').forEach((b) => {
     b.onclick = async () => {
       await api(`/api/ai/prompts/${b.dataset.delPrompt}`, { method: 'DELETE' });
-      renderAiDrawerContent(drawer);
+      renderAiDrawerContent(drawer, null, true);
     };
   });
 
@@ -165,7 +170,7 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
     if (!body) return;
     await api('/api/ai/prompts', { method: 'POST', body: { title, prompt: body } });
     toast('よく使うプロンプトを保存しました');
-    renderAiDrawerContent(drawer);
+    renderAiDrawerContent(drawer, null, true);
   };
 
   drawer.querySelectorAll<HTMLElement>('[data-ai-copy]').forEach((b) => {

@@ -6,8 +6,7 @@ import { featureDisabled, requireProjectAdmin } from '#server/projects.ts';
 import type { AuthUser, Env, GithubRepoRow, ProjectRow } from '#server/types.ts';
 
 type GitRepoGuard =
-  | { denied: Response; user: null; project: null; id: null }
-  | { denied: null; user: AuthUser; project: ProjectRow; id: number; env: Env };
+  { denied: Response; user: null; project: null; id: null } | { denied: null; user: AuthUser; project: ProjectRow; id: number; env: Env };
 
 async function requireGitRepoTarget(c: CloudContext): Promise<GitRepoGuard> {
   const { env } = apiContext(c);
@@ -38,29 +37,27 @@ export const PATCH = defineHandler(async (c) => {
   if (!nextWebhookSecret && !(user.role === 'admin' && env.GITHUB_WEBHOOK_SECRET && existing.space_credentials)) {
     return error('Webhook Secret を空にすることはできません（省略できるのはスペース管理者のスペース共通設定リンクだけです）', 400);
   }
-  await env.DB.prepare(
-    `UPDATE github_repos SET display_name = ?, default_branch = ?, access_token = ?, webhook_secret = ?, auto_close_issues = ?
-       WHERE id = ?`
-  )
-    .bind(
+  const [, selRes] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE github_repos SET display_name = ?, default_branch = ?, access_token = ?, webhook_secret = ?, auto_close_issues = ?
+         WHERE id = ?`
+    ).bind(
       text(body.display_name, existing.display_name) || `${existing.owner}/${existing.repo}`,
       text(body.default_branch, existing.default_branch) || existing.default_branch,
       text(body.access_token, existing.access_token),
       nextWebhookSecret,
       body.auto_close_issues === undefined ? existing.auto_close_issues : body.auto_close_issues ? 1 : 0,
       existing.id
-    )
-    .run();
-  const updated = await env.DB.prepare(
-    `SELECT id, project_id, owner, repo, display_name, default_branch, auto_close_issues,
-              CASE WHEN access_token != '' THEN 1 ELSE 0 END as has_token,
-              CASE WHEN webhook_secret != '' THEN 1 ELSE 0 END as has_webhook_secret,
-              created_at
-       FROM github_repos WHERE id = ?`
-  )
-    .bind(existing.id)
-    .first();
-  return json({ repo: updated });
+    ),
+    env.DB.prepare(
+      `SELECT id, project_id, owner, repo, display_name, default_branch, auto_close_issues,
+                CASE WHEN access_token != '' THEN 1 ELSE 0 END as has_token,
+                CASE WHEN webhook_secret != '' THEN 1 ELSE 0 END as has_webhook_secret,
+                created_at
+         FROM github_repos WHERE id = ?`
+    ).bind(existing.id),
+  ]);
+  return json({ repo: selRes.results[0] });
 });
 
 // Delete repo. Sign-in and the project are checked before the repo id.

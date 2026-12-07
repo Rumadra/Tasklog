@@ -36,15 +36,16 @@ export const POST = defineHandler(async (c) => {
     .first<SummarizedIssue>();
   if (!issue || !(await projectRole(env.DB, user, issue.project_id))) return error('課題が見つかりません', 404);
 
-  const { results: comments } = await env.DB.prepare(
-    `SELECT cm.content, cm.created_at, u.name as user_name
-       FROM issue_comments cm LEFT JOIN users u ON u.id = cm.created_by
-       WHERE cm.issue_id = ? ORDER BY cm.created_at ASC`
-  )
-    .bind(issue.id)
-    .all<SummarizedComment>();
-
-  const org = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
+  const [commentsRes, orgRes] = await env.DB.batch([
+    env.DB.prepare(
+      `SELECT cm.content, cm.created_at, u.name as user_name
+         FROM issue_comments cm LEFT JOIN users u ON u.id = cm.created_by
+         WHERE cm.issue_id = ? ORDER BY cm.created_at ASC`
+    ).bind(issue.id),
+    env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
+  ]);
+  const comments = commentsRes.results as SummarizedComment[];
+  const org = (orgRes.results[0] as OrgSettingsRow | undefined) ?? null;
   const contextText = `課題: ${issue.issue_key} ${issue.summary}\n状態: ${issue.status_name}\n担当: ${issue.assignee_name || '未設定'}\n期限: ${issue.due_date || '未設定'}\n詳細:\n${issue.description || '(なし)'}\n\nコメント(${comments.length}件):\n${comments.map((c) => `- ${c.user_name}: ${c.content}`).join('\n')}`;
 
   const llm = await callCloudflareOrExternalLLM(

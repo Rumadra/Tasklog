@@ -2,7 +2,7 @@
 
 **Cloudflare にセルフホストする、オープンソースのプロジェクト管理ツール。Backlog の代わりに使えます**
 
-Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**月額 $5（Workers Paid プラン / 小規模チームなら Free プラン）** で無制限ユーザー・無制限プロジェクトを高速運用できます。アプリ全体を TypeScript で記述し、[Void](https://void.cloud)（Vite プラグイン）でビルド・ローカル実行・デプロイします。フロントエンドは `vite` + `lucide`（アイコン）+ `marked` + `dompurify` + `dayjs` + `uqr`（2段階認証の QR コード）で最小バンドル化しています。
+Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**月額 $5（Workers Paid プラン / 小規模チームなら Free プラン）** で無制限ユーザー・無制限プロジェクトを高速運用できます。アプリ全体を TypeScript で記述し、[Void](https://void.cloud)（Vite プラグイン）でビルド・ローカル実行・デプロイします。フロントエンドは `vite` + `lucide`（アイコン）+ `marked` + `dompurify` + `uqr`（2段階認証の QR コード）で構成し、全ビューをルート単位でコード分割することで初期 JS を **69.1 KB（gzip 20.6 KB）** まで軽量化しています。
 
 Backlog のような使い勝手で、**自分の GitHub リポジトリ連携** と **Backlog データ移行 Chrome 拡張機能（Manifest V3）** を同梱しています。
 

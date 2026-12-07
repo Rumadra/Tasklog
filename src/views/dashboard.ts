@@ -7,6 +7,8 @@ import {
   openModal,
   navigate,
   ICONS,
+  bindStarButtons,
+  toggleAnchoredMenu,
   priorityIconHtml,
   avatarHtml,
   activityVerbParts,
@@ -171,7 +173,7 @@ export function openNewProjectModal(onCreated?: (project: ApiData) => void): voi
   );
 }
 
-const ACT_FILTER_LABELS: Record<string, string> = {
+export const ACT_FILTER_LABELS: Record<string, string> = {
   all: 'すべて',
   issue: '課題のみ',
   comment: 'コメントのみ',
@@ -179,6 +181,28 @@ const ACT_FILTER_LABELS: Record<string, string> = {
   file: 'ファイルのみ',
   git: 'Gitのみ',
 };
+
+export function bindActivityFilterMenu(btn: HTMLElement, currentFilter: string, onSelect: (nextFilter: string) => void): void {
+  btn.onclick = (e: MouseEvent) => {
+    const menu = toggleAnchoredMenu(
+      e,
+      `<div class="dropdown-header"><span>更新フィルタ</span></div>
+      ${Object.entries(ACT_FILTER_LABELS)
+        .map(
+          ([k, lbl]) =>
+            `<div class="dropdown-item" data-act-f="${k}" style="${currentFilter === k ? 'font-weight:700;color:var(--link);' : ''}">${currentFilter === k ? `<span class="dd-icon">${ICONS.check}</span>` : ''}${esc(lbl)}</div>`
+        )
+        .join('')}`
+    );
+    if (!menu) return;
+    menu.querySelectorAll<HTMLElement>('[data-act-f]').forEach((item) => {
+      item.onclick = () => {
+        menu.remove();
+        onSelect(item.dataset.actF!);
+      };
+    });
+  };
+}
 
 export async function renderDashboard(container: HTMLElement) {
   let myFilter = 'assigned';
@@ -260,7 +284,7 @@ export async function renderDashboard(container: HTMLElement) {
                 <td style="white-space:nowrap;"><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;">${esc(i.issue_key)}</a></td>
                 <td><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="color:#222;">${esc(i.summary)}</a></td>
                 <td style="text-align:center;">${priorityIconHtml(i.priority_id)}</td>
-                <td style="text-align:center;"><span class="pill pill-status" style="min-width:74px;background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '未対応')}</span></td>
+                <td style="text-align:center;"><span class="pill pill-status" style="min-width:74px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '未対応')}</span></td>
                 <td class="text-sm ${overdue ? 'due-overdue' : 'text-muted'}" style="white-space:nowrap;">
                   ${i.due_date ? `${esc(formatMonthDayJa(i.due_date))}${overdue ? flameIconHtml() : ''}` : '-'}
                 </td>
@@ -420,36 +444,10 @@ export async function renderDashboard(container: HTMLElement) {
       };
     }
 
-    // Activity filter popover menu
-    container.querySelector<HTMLElement>('#dash-act-filter-btn')!.onclick = (e: MouseEvent) => {
-      e.stopPropagation();
-      const parent = (e.currentTarget as HTMLElement).parentElement!;
-      const existing = parent.querySelector('.dropdown-menu');
-      if (existing) {
-        existing.remove();
-        return;
-      }
-      const menu = document.createElement('div');
-      menu.className = 'dropdown-menu align-right';
-      menu.style.minWidth = '180px';
-      menu.innerHTML = `
-        <div class="dropdown-header"><span>更新フィルタ</span></div>
-        ${Object.entries(ACT_FILTER_LABELS)
-          .map(
-            ([k, lbl]) =>
-              `<div class="dropdown-item" data-act-f="${k}" style="${activityFilter === k ? 'font-weight:700;color:#00836b;' : ''}">${activityFilter === k ? `<span class="dd-icon">${ICONS.check}</span>` : ''}${esc(lbl)}</div>`
-          )
-          .join('')}
-      `;
-      parent.appendChild(menu);
-      menu.querySelectorAll<HTMLElement>('[data-act-f]').forEach((item) => {
-        item.onclick = () => {
-          activityFilter = item.dataset.actF!;
-          menu.remove();
-          load();
-        };
-      });
-    };
+    bindActivityFilterMenu(container.querySelector<HTMLElement>('#dash-act-filter-btn')!, activityFilter, (next) => {
+      activityFilter = next;
+      load();
+    });
 
     container.querySelectorAll<HTMLElement>('[data-pin-key]').forEach((btn) => {
       btn.onclick = async () => {
@@ -474,23 +472,4 @@ export async function renderDashboard(container: HTMLElement) {
   }
 
   await load();
-}
-
-export function bindStarButtons(root: ParentNode): void {
-  root.querySelectorAll<HTMLElement>('[data-star-type]').forEach((btn) => {
-    btn.onclick = async (e: MouseEvent) => {
-      e.stopPropagation();
-      try {
-        const res = await api('/api/stars', {
-          method: 'POST',
-          body: { target_type: btn.dataset.starType, target_id: Number(btn.dataset.starId) },
-        });
-        btn.classList.add('starred');
-        const span = btn.querySelector('span');
-        if (span) span.textContent = res.count;
-      } catch (err) {
-        toast((err as ApiError).message, 'error');
-      }
-    };
-  });
 }

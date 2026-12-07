@@ -7,6 +7,7 @@ export interface ApiContext {
   env: Env;
   /** The signed-in user resolved by `middleware/01.api.ts`, or null for anonymous requests. */
   user: AuthUser | null;
+  mfaSetupRequired: boolean;
   url: URL;
   /** Keeps background work such as webhook delivery alive after the response is sent. */
   ctx: Pick<ExecutionContext, 'waitUntil'>;
@@ -17,6 +18,7 @@ export function apiContext(c: CloudContext): ApiContext {
     request: c.req.raw,
     env: c.env,
     user: c.get('currentUser') ?? null,
+    mfaSetupRequired: c.get('mfaSetupRequired') ?? false,
     url: new URL(c.req.url),
     ctx: c.executionCtx,
   };

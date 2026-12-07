@@ -12,7 +12,21 @@
     "verbatimModuleSyntax": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
-    "types": ["void/env", "node", "bun"]
+    "types": ["void/env", "vite/client", "node", "bun"]
   },
-  "include": ["server", "routes", "middleware", "email", "db", "scripts", "lint", "tests", "env.ts", "void.config.ts", "vite.config.ts"]
+  "include": [
+    "server",
+    "routes",
+    "middleware",
+    "email",
+    "spec",
+    "cli",
+    "db",
+    "scripts",
+    "lint",
+    "tests",
+    "env.ts",
+    "void.config.ts",
+    "vite.config.ts"
+  ]
 }

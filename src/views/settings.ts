@@ -685,6 +685,8 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
     const users = usersRes.users || [];
     const teams = teamsRes.teams || [];
     const projects = projsRes.projects || [];
+    // The key itself stays out of the command, so that copying it does not put a secret into the shell history.
+    const mcpCommand = `claude mcp add --transport http tasklog ${location.origin}/api/mcp --header "Authorization: Bearer $TASKLOG_API_KEY"`;
 
     let bodyHtml = '';
     if (tab === 'space') {
@@ -809,7 +811,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
             <span>担当割当・@メンション・コメント時にメール通知を受け取る</span>
           </label>
         </div>
-        <p class="text-sm text-muted mb-3">このAPIキーを使うと、<strong>Tasklog Chrome拡張機能</strong>やCLIからBacklogデータを直接Tasklogへ移行したり、REST APIを利用できます。</p>
+        <p class="text-sm text-muted mb-3">このAPIキーを使うと、REST API・<code>tasklog</code> CLI・AIエージェント（MCP）からTasklogを操作したり、<strong>Tasklog Chrome拡張機能</strong>でBacklogのデータを移行したりできます。</p>
         <div class="card card-body" style="max-width:620px;">
           <label class="form-label">あなたの Tasklog APIキー</label>
           <div class="flex gap-2">
@@ -817,6 +819,20 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
             <button type="button" class="btn btn-primary" id="copy-my-apikey">コピー</button>
           </div>
           <div class="text-xs text-muted mt-2">エンドポイントURL: <code>${esc(location.origin)}</code></div>
+        </div>
+        <div class="card card-body mt-3" style="max-width:620px;">
+          <div style="font-weight:700;margin-bottom:8px;">API・CLI・AIエージェント連携</div>
+          <ul class="text-sm" style="margin:0 0 10px;padding-left:18px;line-height:1.9;">
+            <li><a href="/api/docs" target="_blank" rel="noopener">APIリファレンス</a>（<a href="/api/openapi.json" target="_blank" rel="noopener">OpenAPI 3.1</a>）</li>
+            <li>CLI: 環境変数 <code>TASKLOG_URL</code> と <code>TASKLOG_API_KEY</code> を設定するか、<code>tasklog auth login</code> を実行します</li>
+            <li>MCPサーバー: <code>${esc(location.origin)}/api/mcp</code>（Streamable HTTP、APIキーを Bearer トークンとして送ります）</li>
+          </ul>
+          <label class="form-label">Claude Code に MCP サーバーとして登録するコマンド</label>
+          <div class="flex gap-2">
+            <input class="form-control" id="mcp-command-in" readonly value="${esc(mcpCommand)}" onclick="this.select()" style="font-family:ui-monospace,Menlo,monospace;font-size:12px;" />
+            <button type="button" class="btn" id="copy-mcp-command">コピー</button>
+          </div>
+          <div class="text-xs text-muted mt-2">実行する前に、環境変数 <code>TASKLOG_API_KEY</code> に上のAPIキーを設定してください。</div>
         </div>
       `;
     } else if (tab === 'projects') {
@@ -926,6 +942,13 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
       };
     });
 
+    const copyMcp = container.querySelector<HTMLElement>('#copy-mcp-command');
+    if (copyMcp) {
+      copyMcp.onclick = () => {
+        copyText(mcpCommand);
+        toast('コマンドをコピーしました');
+      };
+    }
     const copyApi = container.querySelector<HTMLElement>('#copy-my-apikey');
     if (copyApi) {
       copyApi.onclick = () => {

@@ -4,6 +4,21 @@ import { json, error, parseBody, nowSql } from '#server/http.ts';
 import { projectFallback, requireProject } from '#server/projects.ts';
 import type { DocumentRow } from '#server/types.ts';
 
+// One document with its content. Sign-in and the project are checked before the document id.
+export const GET = defineHandler(async (c) => {
+  const { denied, project } = await requireProject(c, 'NOT_FOUND');
+  if (denied) return denied;
+  const id = digitsParam(c, 'id');
+  if (id === null) return apiNotFound(c);
+
+  const document = await apiContext(c)
+    .env.DB.prepare('SELECT * FROM documents WHERE id = ? AND project_id = ?')
+    .bind(Number(id), project.id)
+    .first<DocumentRow>();
+  if (!document) return error('ドキュメントが見つかりません', 404, 'NOT_FOUND');
+  return json({ document });
+});
+
 // Id 0 is not a document: PATCH and DELETE answer it with the generic API 404.
 export const PATCH = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');

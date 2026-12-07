@@ -1,0 +1,142 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { ApiError, UsageError, callOperation } from '../../spec/client.ts';
+import { OPERATIONS } from '../../spec/operations.ts';
+import { flagOn, flagValue, parseArgs } from './args.ts';
+import { requireConnection, resolveSettings } from './config.ts';
+import { BUILT_IN } from './help.ts';
+import type { Io } from './io.ts';
+
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  '.csv': 'text/csv',
+  '.gif': 'image/gif',
+  '.html': 'text/html',
+  '.jpeg': 'image/jpeg',
+  '.jpg': 'image/jpeg',
+  '.json': 'application/json',
+  '.md': 'text/markdown',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain',
+  '.webp': 'image/webp',
+  '.zip': 'application/zip',
+};
+
+const usage = (cli: string): string => BUILT_IN.find((command) => command.cli === cli)!.usage;
+
+const UPLOAD_HELP = [
+  'ファイルをアップロードします（1 ファイル最大 25MB）。--issue を付けると課題の添付ファイル、付けなければ共有ファイルになります。',
+  '',
+  '使い方:',
+  `  ${usage('file upload')}`,
+  '',
+  'オプション:',
+  '  -p, --project <キー>     プロジェクト（省略時は TASKLOG_PROJECT、--issue があれば課題のプロジェクト）',
+  '      --folder <フォルダ>  共有ファイルの保存先フォルダ。省略時は /',
+  '      --issue <課題キー>   添付先の課題',
+  '      --json               JSON で出力する',
+].join('\n');
+
+const DOWNLOAD_HELP = [
+  'ファイルをダウンロードします。ファイルID は tasklog file list や tasklog issue view で確認できます。',
+  '',
+  '使い方:',
+  `  ${usage('file download')}`,
+  '',
+  'オプション:',
+  '  -o, --output <保存先>  保存先のパス。省略時は元のファイル名でカレントディレクトリに保存する。- で標準出力',
+].join('\n');
+
+interface Uploaded {
+  attachment?: { id: number; filename: string; size_bytes: number };
+}
+
+export async function upload(argv: readonly string[], io: Io): Promise<number> {
+  const parsed = parseArgs(argv, [
+    { name: 'project', short: 'p' },
+    { name: 'folder' },
+    { name: 'issue' },
+    { name: 'json', boolean: true },
+    { name: 'help', short: 'h', boolean: true },
+  ]);
+  if (flagOn(parsed, 'help')) {
+    io.out(UPLOAD_HELP);
+    return 0;
+  }
+  if (parsed.positionals.length === 0) throw new UsageError(`アップロードするファイルを指定してください。使い方: ${usage('file upload')}`);
+
+  const transport = io.connect(requireConnection(io.env));
+  const issueKey = flagValue(parsed, 'issue');
+  let project = flagValue(parsed, 'project');
+  let issueId: number | undefined;
+  if (issueKey !== undefined) {
+    const viewIssue = OPERATIONS.find((op) => op.id === 'issues.get')!;
+    const { issue } = (await callOperation(viewIssue, { issue: issueKey }, transport)) as { issue: { id: number; project_key: string } };
+    issueId = issue.id;
+    project ??= issue.project_key;
+  }
+  project ??= resolveSettings(io.env).project;
+  if (!project) throw new UsageError('プロジェクトを -p で指定してください（例: -p TASK）');
+
+  const uploadFile = OPERATIONS.find((op) => op.id === 'files.upload')!;
+  const results: unknown[] = [];
+  for (const file of parsed.positionals) {
+    let content: Buffer;
+    try {
+      content = readFileSync(file);
+    } catch (err) {
+      throw new UsageError(`ファイルを読み込めません: ${file}（${(err as Error).message}）`);
+    }
+    const result = (await callOperation(
+      uploadFile,
+      {
+        project,
+        filename: path.basename(file),
+        content_base64: content.toString('base64'),
+        content_type: MEDIA_TYPES[path.extname(file).toLowerCase()],
+        folder: flagValue(parsed, 'folder'),
+        issue_id: issueId,
+      },
+      transport
+    )) as Uploaded;
+    results.push(result);
+    if (!flagOn(parsed, 'json'))
+      io.out(`アップロードしました: ${result.attachment?.filename ?? path.basename(file)}（ID ${result.attachment?.id ?? '?'}）`);
+  }
+  if (flagOn(parsed, 'json')) io.out(JSON.stringify(results.length === 1 ? results[0] : results, null, 2));
+  return 0;
+}
+
+export async function download(argv: readonly string[], io: Io): Promise<number> {
+  const parsed = parseArgs(argv, [
+    { name: 'output', short: 'o' },
+    { name: 'help', short: 'h', boolean: true },
+  ]);
+  if (flagOn(parsed, 'help')) {
+    io.out(DOWNLOAD_HELP);
+    return 0;
+  }
+  const id = parsed.positionals.at(0);
+  const extra = parsed.positionals.slice(1);
+  if (id === undefined || extra.length > 0 || !/^\d+$/.test(id))
+    throw new UsageError(`ファイルID を 1 つ指定してください。使い方: ${usage('file download')}`);
+
+  const response = await io.fetch(requireConnection(io.env), `/api/attachments/${id}/download`);
+  if (!response.ok) {
+    const failure = ((await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null)?.error;
+    throw new ApiError(response.status, failure?.code ?? 'ERROR', failure?.message ?? `HTTP ${response.status}`);
+  }
+  const content = Buffer.from(await response.arrayBuffer());
+  const output = flagValue(parsed, 'output');
+  if (output === '-') {
+    process.stdout.write(content);
+    return 0;
+  }
+  const named = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '')?.[1];
+  // Only the last path segment of the name the server sends is used, so it cannot point outside the current directory.
+  const target = output ?? path.basename(named ? decodeURIComponent(named) : `attachment-${id}`);
+  writeFileSync(target, content);
+  io.out(`保存しました: ${target}（${content.length} バイト）`);
+  return 0;
+}

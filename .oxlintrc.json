@@ -42,7 +42,9 @@
               "routes/api/auth/sso/callback.ts",
               "routes/api/auth/sso/login.ts",
               "routes/api/bootstrap.ts",
+              "routes/api/docs.ts",
               "routes/api/health.ts",
+              "routes/api/openapi.json.ts",
               "routes/api/scim/v2/Users.ts",
               "routes/api/webhooks/github.ts"
             ]

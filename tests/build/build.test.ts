@@ -1,5 +1,7 @@
 import { beforeAll, describe, it, setDefaultTimeout } from 'bun:test';
 import assert from 'node:assert/strict';
+import { OPERATIONS } from '../../spec/operations.ts';
+import { VERSION } from '../../spec/version.ts';
 import { SERVER_HOOK_TIMEOUT_MS, previewServer } from '../helpers/server.ts';
 
 // Requests to a cold server can take longer than the 5 s default.
@@ -43,5 +45,27 @@ describe('production build', () => {
     const missing = await fetch(`${baseUrl}/api/no-such-endpoint`);
     assert.equal(missing.status, 404);
     assert.equal((await missing.json<{ error: { code: string } }>()).error.code, 'NOT_FOUND');
+  });
+
+  it('serves the API reference and the MCP endpoint from the worker', async () => {
+    const spec = await fetch(`${baseUrl}/api/openapi.json`);
+    assert.equal(spec.status, 200);
+    const document = await spec.json<{ info: { version: string }; servers: { url: string }[]; paths: Record<string, unknown> }>();
+    assert.equal(document.info.version, VERSION);
+    assert.deepEqual(document.servers, [{ url: baseUrl }]);
+    assert.equal(Object.keys(document.paths).length, new Set(OPERATIONS.map((op) => op.path)).size);
+
+    const docs = await fetch(`${baseUrl}/api/docs`);
+    assert.equal(docs.status, 200);
+    assert.ok((await docs.text()).includes('Tasklog API リファレンス'));
+
+    // This database has no user to sign in as. A refusal still shows that the endpoint, which loads every other route, is in the bundle.
+    const refused = await fetch(`${baseUrl}/api/mcp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+    assert.equal(refused.status, 401);
+    assert.equal((await refused.json<{ error: { code: string } }>()).error.code, 'UNAUTHORIZED');
   });
 });

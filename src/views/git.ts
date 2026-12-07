@@ -62,6 +62,70 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
     );
   }
 
+  function openEditRepoModal(repo: ApiData) {
+    openModal(
+      `${repo.owner}/${repo.repo} の連携設定`,
+      `
+        <form id="gh-edit-repo-form">
+          <div class="form-group">
+            <label class="form-label">表示名</label>
+            <input class="form-control" name="display_name" value="${esc(repo.display_name || '')}" placeholder="${esc(repo.owner)}/${esc(repo.repo)}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">デフォルトブランチ</label>
+            <input class="form-control" name="default_branch" value="${esc(repo.default_branch || 'main')}" />
+          </div>
+          <div class="form-group">
+            <label class="form-label">GitHub Personal Access Token（${repo.has_token ? '設定済み' : '未設定'}）</label>
+            <input class="form-control" type="password" name="access_token" autocomplete="off" placeholder="${repo.has_token ? '変更する場合のみ入力' : 'ghp_... または github_pat_...'}" />
+            ${repo.has_token ? '<label class="flex items-center gap-2 text-sm mt-2" style="cursor:pointer;"><input type="checkbox" name="clear_access_token" /> 設定済みのトークンを削除する</label>' : ''}
+          </div>
+          <div class="form-group">
+            <label class="form-label">Webhook Secret（${repo.has_webhook_secret ? '設定済み' : '未設定'}）</label>
+            <input class="form-control" type="password" name="webhook_secret" autocomplete="off" placeholder="${repo.has_webhook_secret ? '変更する場合のみ入力' : 'GitHub Webhook設定と一致させるシークレット文字列'}" />
+            ${repo.has_webhook_secret ? '<label class="flex items-center gap-2 text-sm mt-2" style="cursor:pointer;"><input type="checkbox" name="clear_webhook_secret" /> 設定済みの Secret を削除する</label>' : ''}
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;">
+              <input type="checkbox" name="auto_close_issues" ${repo.auto_close_issues ? 'checked' : ''} />
+              コミット/PRの <code>fixes ${esc(projectKey)}-123</code> で課題を自動完了する
+            </label>
+          </div>
+          <div class="modal-footer" style="padding:12px 0 0;border:none;">
+            <button type="button" class="btn" id="gh-edit-cancel">キャンセル</button>
+            <button type="submit" class="btn btn-primary">保存する</button>
+          </div>
+        </form>
+      `,
+      (box, close) => {
+        box.querySelector<HTMLElement>('#gh-edit-cancel')!.onclick = close;
+        const form = box.querySelector<HTMLFormElement>('#gh-edit-repo-form')!;
+        form.onsubmit = async (e: SubmitEvent) => {
+          e.preventDefault();
+          const fd = new FormData(form);
+          const body: Record<string, unknown> = {
+            display_name: fd.get('display_name'),
+            default_branch: fd.get('default_branch'),
+            auto_close_issues: fd.has('auto_close_issues'),
+          };
+          // A secret that is left blank keeps its value. Clearing one takes its checkbox.
+          for (const secret of ['access_token', 'webhook_secret']) {
+            if (fd.has(`clear_${secret}`)) body[secret] = '';
+            else if (fd.get(secret)) body[secret] = fd.get(secret);
+          }
+          try {
+            await api(`/api/projects/${encodeURIComponent(projectKey)}/git/repos/${repo.id}`, { method: 'PATCH', body });
+            toast('連携設定を保存しました');
+            close();
+            load();
+          } catch (err) {
+            toast((err as Error).message, 'error');
+          }
+        };
+      }
+    );
+  }
+
   async function renderTabBody(repo: ApiData) {
     const bodyEl = container.querySelector<HTMLElement>('#git-tab-body');
     if (!bodyEl) return;
@@ -314,6 +378,7 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
           }
         </div>
         <div class="flex gap-2">
+          ${activeRepo ? `<button class="btn btn-xs" id="gh-edit-repo">連携設定</button>` : ''}
           ${activeRepo ? `<button class="btn btn-xs" id="gh-del-repo" style="color:#D9534F;">連携解除</button>` : ''}
           <button class="btn btn-primary btn-sm" id="gh-add-repo-btn">+ GitHubリポジトリを連携</button>
         </div>
@@ -356,6 +421,8 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
         load();
       };
     }
+    const editBtn = container.querySelector<HTMLElement>('#gh-edit-repo');
+    if (editBtn && activeRepo) editBtn.onclick = () => openEditRepoModal(activeRepo);
     const delBtn = container.querySelector<HTMLElement>('#gh-del-repo');
     if (delBtn && activeRepo) {
       delBtn.onclick = async () => {

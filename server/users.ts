@@ -1,40 +1,84 @@
+import { aiAvailable } from './ai.ts';
+import { accountPolicyFromOrg, mfaSetupRequired } from './auth.ts';
 import type { ApiContext } from './context.ts';
 import { PRIORITIES, RESOLUTIONS } from './db.ts';
+import { resolveMailTransport } from './email.ts';
 import { json } from './http.ts';
+import { ssoReady } from './sso.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
+
+const EMAIL = /^[^\s@]+@[^\s@]+$/;
+
+/** Sign-in accepts an email address or a user ID in one field, so an account's email must not look like a user ID. */
+export function validEmail(email: string | undefined): email is string {
+  return !!email && EMAIL.test(email);
+}
 
 export const AVATAR_COLORS = ['#4CAF93', '#4488C5', '#ED8077', '#FF9200', '#7EA800', '#8E6CEF', '#E86C9A', '#3B5998'];
 
-type BootstrapSpace = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'space_key' | 'theme' | 'default_lang' | 'allow_signup'>;
+type BootstrapSpace = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'theme' | 'allow_signup'>;
 
 /** GET /api/bootstrap and GET /api/auth/me answer with the same payload. */
-export async function bootstrapResponse({ env, user }: Pick<ApiContext, 'env' | 'user'>): Promise<Response> {
-  const [space, countRow, orgSso] = await Promise.all([
-    env.DB.prepare(
-      'SELECT id, space_name, space_key, theme, default_lang, allow_signup FROM space_settings WHERE id = 1'
-    ).first<BootstrapSpace>(),
-    env.DB.prepare('SELECT COUNT(*) as cnt FROM users').first<{ cnt: number }>(),
-    env.DB.prepare('SELECT sso_enabled, sso_provider_name FROM org_settings WHERE id = 1')
-      .first<Pick<OrgSettingsRow, 'sso_enabled' | 'sso_provider_name'>>()
-      .catch(() => null),
+/** Deletes a user. `projects.created_by` is the one reference to users without ON DELETE, so it is cleared first. */
+export async function deleteUserRow(db: D1Database, userId: number): Promise<void> {
+  await db.prepare('UPDATE projects SET created_by = NULL WHERE created_by = ?').bind(userId).run();
+  await db.prepare('DELETE FROM users WHERE id = ?').bind(userId).run();
+}
+
+export async function bootstrapResponse({ env, user, request }: Pick<ApiContext, 'env' | 'user' | 'request'>): Promise<Response> {
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare('SELECT id, space_name, theme, allow_signup FROM space_settings WHERE id = 1'),
+    env.DB.prepare('SELECT 1 as has_user FROM users LIMIT 1'),
+    env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
+  ];
+  if (user) {
+    stmts.push(
+      env.DB.prepare('SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id),
+      env.DB.prepare('SELECT email_notifications FROM users WHERE id = ?').bind(user.id)
+    );
+    if (user.role === 'admin') {
+      stmts.push(env.DB.prepare("SELECT COUNT(*) as cnt FROM users WHERE status = 'pending'"));
+    }
+  }
+  const batchRes = await env.DB.batch(stmts);
+  const space = (batchRes[0].results[0] as BootstrapSpace | undefined) ?? null;
+  const hasUser = batchRes[1].results.length > 0;
+  const org = (batchRes[2].results[0] as OrgSettingsRow | undefined) ?? null;
+  const sso = ssoReady(org) ? org : null;
+  const policy = accountPolicyFromOrg(org);
+  const [mail, mustSetUpMfa] = await Promise.all([
+    resolveMailTransport(env, org),
+    user ? mfaSetupRequired(request, env.DB, user.id) : false,
   ]);
   let unreadNotifications = 0;
+  let pendingUsers = 0;
   let fullUser: (AuthUser & { email_notifications?: number }) | null = user;
   if (user) {
-    const [nRow, uRow] = await Promise.all([
-      env.DB.prepare('SELECT COUNT(*) as cnt FROM notifications WHERE user_id = ? AND is_read = 0').bind(user.id).first<{ cnt: number }>(),
-      env.DB.prepare('SELECT email_notifications FROM users WHERE id = ?').bind(user.id).first<Pick<UserRow, 'email_notifications'>>(),
-    ]);
+    const nRow = batchRes[3].results[0] as { cnt: number } | undefined;
+    const uRow = batchRes[4].results[0] as Pick<UserRow, 'email_notifications'> | undefined;
     unreadNotifications = nRow?.cnt || 0;
     fullUser = { ...user, email_notifications: uRow?.email_notifications ?? 1 };
+    if (user.role === 'admin') {
+      const pRow = batchRes[5].results[0] as { cnt: number } | undefined;
+      pendingUsers = pRow?.cnt || 0;
+    }
   }
   return json({
-    space: space || { space_name: 'Tasklog Space', space_key: 'tasklog', theme: 'fresh-green', default_lang: 'ja', allow_signup: 1 },
+    space: space || { space_name: 'Tasklog Space', theme: 'fresh-green', allow_signup: 1 },
     user: fullUser,
-    needsSetup: (countRow?.cnt || 0) === 0,
-    ssoEnabled: !!(orgSso && orgSso.sso_enabled),
-    ssoProviderName: orgSso?.sso_provider_name || 'SSO',
+    needsSetup: !hasUser,
+    ssoEnabled: !!sso,
+    ssoProviderName: sso?.sso_provider_name || 'SSO',
+    aiAvailable: aiAvailable(env, org),
     unreadNotifications,
+    pendingUsers,
+    /** The organization requires two-step verification and this session has not set it up: the app shows enrolment only. */
+    mfaSetupRequired: mustSetUpMfa,
+    passwordMinLength: policy.passwordMinLength,
+    /** Only admins may sign in with a password; everyone else signs in through SSO. */
+    ssoEnforced: policy.ssoEnforced,
+    /** A reset link can reach its owner only when this deployment can send mail, so the sign-in screen offers it only then. */
+    passwordResetByMail: mail.ready,
     priorities: PRIORITIES,
     resolutions: RESOLUTIONS,
   });

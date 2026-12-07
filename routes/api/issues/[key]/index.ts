@@ -1,8 +1,10 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { recordActivity, trackRecent } from '#server/db.ts';
+import { deleteStoredFiles } from '#server/files.ts';
 import { json, safeJsonParse } from '#server/http.ts';
 import { requireIssue, updateIssue } from '#server/issues.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { AttachmentRow, GithubEventRow, IssueCommentRow, IssueRow, IssueWatcherRow, UserRow } from '#server/types.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 
@@ -35,8 +37,16 @@ type IssueCommentItem = IssueCommentRow & {
   star_count: number;
 };
 
-type ChildIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'due_date' | 'priority_id'> &
-  StatusAndTypeColumns & { assignee_name: string | null; assignee_color: string | null };
+type ChildIssueItem = IssueRow &
+  StatusAndTypeColumns & {
+    is_closed: number | null;
+    assignee_name: string | null;
+    assignee_handle: string | null;
+    assignee_color: string | null;
+    creator_name: string | null;
+    category_name: string | null;
+    milestone_name: string | null;
+  };
 
 type WatcherItem = Pick<IssueWatcherRow, 'user_id'> & Pick<UserRow, 'name' | 'avatar_color'>;
 
@@ -50,7 +60,9 @@ export const GET = defineHandler(async (c) => {
 
   await trackRecent(env.DB, user.id, 'issue', issue.id);
 
-  const [detail, comments, children, parent, attachments, watchers, starRow, ghEvents, relationsRes] = await Promise.all([
+  // An issue can point at one of another project; its key and summary are shown only to a reader who can open that project.
+  const visible = visibleProjects(user, 'i.project_id');
+  const stmts: D1PreparedStatement[] = [
     env.DB.prepare(
       `SELECT i.*, p.project_key, p.name as project_name,
               st.name as status_name, st.color as status_color, st.is_closed,
@@ -68,68 +80,93 @@ export const GET = defineHandler(async (c) => {
        LEFT JOIN categories c ON c.id = i.category_id
        LEFT JOIN milestones m ON m.id = i.milestone_id
        WHERE i.id = ?`
-    )
-      .bind(issue.id)
-      .first<IssueDetail>(),
+    ).bind(issue.id),
     env.DB.prepare(
       `SELECT cm.*, u.name as user_name, u.user_id as user_handle, u.avatar_color as user_color,
-              (SELECT COUNT(*) FROM stars s WHERE s.target_type = 'comment' AND s.target_id = cm.id) as star_count
+              COALESCE(sc.star_count, 0) as star_count
        FROM issue_comments cm
        LEFT JOIN users u ON u.id = cm.created_by
+       LEFT JOIN (
+         SELECT target_id, COUNT(*) AS star_count
+         FROM stars
+         WHERE target_type = 'comment' AND target_id IN (SELECT id FROM issue_comments WHERE issue_id = ?)
+         GROUP BY target_id
+       ) sc ON sc.target_id = cm.id
        WHERE cm.issue_id = ?
        ORDER BY cm.created_at ASC`
-    )
-      .bind(issue.id)
-      .all<IssueCommentItem>(),
+    ).bind(issue.id, issue.id),
     env.DB.prepare(
-      `SELECT i.id, i.issue_key, i.summary, i.due_date, i.priority_id,
-              st.name as status_name, st.color as status_color,
+      `SELECT i.*, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color,
-              u.name as assignee_name, u.avatar_color as assignee_color
+              u.name as assignee_name, u.user_id as assignee_handle, u.avatar_color as assignee_color,
+              cu.name as creator_name, c.name as category_name, m.name as milestone_name
        FROM issues i
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
        LEFT JOIN users u ON u.id = i.assignee_id
-       WHERE i.parent_issue_id = ?
+       LEFT JOIN users cu ON cu.id = i.created_by
+       LEFT JOIN categories c ON c.id = i.category_id
+       LEFT JOIN milestones m ON m.id = i.milestone_id
+       WHERE i.parent_issue_id = ? AND ${visible.sql}
        ORDER BY i.key_id ASC`
-    )
-      .bind(issue.id)
-      .all<ChildIssueItem>(),
-    issue.parent_issue_id
-      ? env.DB.prepare('SELECT id, issue_key, summary FROM issues WHERE id = ?')
-          .bind(issue.parent_issue_id)
-          .first<Pick<IssueRow, 'id' | 'issue_key' | 'summary'>>()
-      : Promise.resolve(null),
+    ).bind(issue.id, ...visible.params),
     env.DB.prepare(
       `SELECT a.*, u.name as uploader_name
        FROM attachments a LEFT JOIN users u ON u.id = a.uploaded_by
        WHERE a.issue_id = ? ORDER BY a.created_at DESC`
-    )
-      .bind(issue.id)
-      .all<AttachmentRow & { uploader_name: string | null }>(),
-    env.DB.prepare(`SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`)
-      .bind(issue.id)
-      .all<WatcherItem>(),
-    env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'issue' AND target_id = ?").bind(issue.id).first<{ c: number }>(),
-    env.DB.prepare(`SELECT * FROM github_events WHERE project_id = ? AND linked_issue_keys_json LIKE ? ORDER BY created_at DESC LIMIT 20`)
-      .bind(issue.project_id, `%"${issue.issue_key}"%`)
-      .all<GithubEventRow>(),
+    ).bind(issue.id),
+    env.DB.prepare(`SELECT w.user_id, u.name, u.avatar_color FROM issue_watchers w JOIN users u ON u.id = w.user_id WHERE w.issue_id = ?`).bind(
+      issue.id
+    ),
+    env.DB.prepare("SELECT COUNT(*) as c FROM stars WHERE target_type = 'issue' AND target_id = ?").bind(issue.id),
+    env.DB.prepare(
+      `SELECT ge.* FROM github_event_issues gei
+       JOIN github_events ge ON ge.id = gei.event_id
+       WHERE gei.project_id = ? AND gei.issue_key = UPPER(?)
+       ORDER BY ge.created_at DESC LIMIT 20`
+    ).bind(issue.project_id, issue.issue_key),
     env.DB.prepare(
       `SELECT r.id as relation_id, r.relation_type, i.id, i.issue_key, i.summary,
               st.name as status_name, st.color as status_color,
               it.name as issue_type_name, it.color as issue_type_color
        FROM issue_relations r
-       JOIN issues i ON i.id = CASE WHEN r.issue_id = ? THEN r.related_issue_id ELSE r.issue_id END
+       JOIN issues i ON i.id = r.related_issue_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
-       WHERE r.issue_id = ? OR r.related_issue_id = ?`
-    )
-      .bind(issue.id, issue.id, issue.id)
-      .all<RelationItem>()
-      .catch(() => ({ results: [] })),
-  ]);
+       WHERE r.issue_id = ? AND ${visible.sql}
+       UNION ALL
+       SELECT r.id as relation_id, r.relation_type, i.id, i.issue_key, i.summary,
+              st.name as status_name, st.color as status_color,
+              it.name as issue_type_name, it.color as issue_type_color
+       FROM issue_relations r
+       JOIN issues i ON i.id = r.issue_id
+       LEFT JOIN statuses st ON st.id = i.status_id
+       LEFT JOIN issue_types it ON it.id = i.issue_type_id
+       WHERE r.related_issue_id = ? AND r.issue_id != r.related_issue_id AND ${visible.sql}`
+    ).bind(issue.id, ...visible.params, issue.id, ...visible.params),
+  ];
+  if (issue.parent_issue_id) {
+    stmts.push(
+      env.DB.prepare(`SELECT i.id, i.issue_key, i.summary FROM issues i WHERE i.id = ? AND ${visible.sql}`).bind(
+        issue.parent_issue_id,
+        ...visible.params
+      )
+    );
+  }
 
-  const watcherList = watchers.results;
+  const batchRes = await env.DB.batch(stmts);
+  const detail = batchRes[0].results[0] as IssueDetail | undefined;
+  const comments = batchRes[1].results as IssueCommentItem[];
+  const children = batchRes[2].results as ChildIssueItem[];
+  const attachments = batchRes[3].results as (AttachmentRow & { uploader_name: string | null })[];
+  const watcherList = batchRes[4].results as WatcherItem[];
+  const starRow = batchRes[5].results[0] as { c: number } | undefined;
+  const ghEvents = batchRes[6].results as GithubEventRow[];
+  const relations = batchRes[7].results as RelationItem[];
+  const parent = issue.parent_issue_id
+    ? ((batchRes[8].results[0] as Pick<IssueRow, 'id' | 'issue_key' | 'summary'> | undefined) ?? null)
+    : null;
+
   return json({
     issue: {
       ...detail,
@@ -137,16 +174,16 @@ export const GET = defineHandler(async (c) => {
       star_count: starRow?.c || 0,
       is_watching: watcherList.some((w) => w.user_id === user.id),
     },
-    comments: comments.results.map((c) => ({
-      ...c,
-      change_log: safeJsonParse(c.change_log_json, []),
+    comments: comments.map((cm) => ({
+      ...cm,
+      change_log: safeJsonParse(cm.change_log_json, []),
     })),
-    children: children.results,
+    children,
     parent,
-    attachments: attachments.results,
+    attachments,
     watchers: watcherList,
-    githubEvents: ghEvents.results,
-    relations: relationsRes.results,
+    githubEvents: ghEvents,
+    relations,
   });
 });
 
@@ -170,6 +207,7 @@ export const DELETE = defineHandler(async (c) => {
     content: { issue_key: issue.issue_key, summary: issue.summary },
     userId: user.id,
   });
+  await deleteStoredFiles(env, 'issue_id = ?', [issue.id]);
   await env.DB.prepare('DELETE FROM issues WHERE id = ?').bind(issue.id).run();
   dispatchProjectWebhooks(env, ctx, {
     projectId: issue.project_id,

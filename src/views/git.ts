@@ -1,4 +1,4 @@
-import { api, esc, toast, openModal, formatDateTime, ICONS } from '../api.ts';
+import { api, esc, safeHttpUrl, toast, openModal, formatDateTime, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
 
 export async function renderGit(container: HTMLElement, projectKey: string) {
@@ -23,10 +23,10 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
           </div>
           <div class="form-group">
             <label class="form-label">GitHub Personal Access Token（プライベートリポジトリの場合）</label>
-            <input class="form-control" type="password" name="access_token" placeholder="ghp_... または github_pat_...（スペース共通トークン利用時は空欄可）" />
+            <input class="form-control" type="password" name="access_token" placeholder="ghp_... または github_pat_...（スペース管理者は空欄可。スペース共通トークンを使います）" />
           </div>
           <div class="form-group">
-            <label class="form-label">Webhook Secret（任意・推奨）</label>
+            <label class="form-label">Webhook Secret（必須。GITHUB_WEBHOOK_SECRET を設定した環境のスペース管理者だけ省略可）</label>
             <input class="form-control" name="webhook_secret" placeholder="GitHub Webhook設定と一致させるシークレット文字列" />
           </div>
           <div class="form-group">
@@ -150,7 +150,7 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
               <div class="text-sm text-muted">「Pushes」および「Pull requests」を選択してください。</div>
             </div>
             <div class="auth-hint">
-              <strong>課題の自動リンク記法:</strong> コミットメッセージやPRタイトルに <code>${esc(projectKey)}-12</code> を含めると自動で課題にリンクされます。<code>fixes ${esc(projectKey)}-12</code> または <code>closes ${esc(projectKey)}-12</code> を含めると自動で「完了」ステータスへ更新されます。
+              <strong>課題の自動リンク記法:</strong> コミットメッセージやPRタイトルに <code>${esc(projectKey)}-12</code> を含めると自動で課題にリンクされます。デフォルトブランチへのコミットや、デフォルトブランチへマージされたプルリクエストに <code>fixes ${esc(projectKey)}-12</code> または <code>closes ${esc(projectKey)}-12</code> を含めると、課題が完了扱いの状態へ自動で更新されます（連携の「課題の自動完了」が有効な場合）。
             </div>
           </div>
         </div>
@@ -168,7 +168,11 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
       const res = await api(endpoint);
       const notice = res.github_error
         ? `<div style="padding:8px 12px;background:#f7fbf9;border:1px solid #cce3d9;border-radius:4px;color:#2e6050;font-size:12px;margin-bottom:12px;">
-            ローカル同期済みのWebhookイベントを表示しています（実際のGitHubリポジトリと接続するには「+ GitHubリポジトリを連携」からご自身の <code>owner/repo</code> とトークンを登録してください）。
+            GitHubからデータを取得できませんでした（${esc(res.github_error)}）。${
+              res.source === 'local_cache'
+                ? 'GitHub Webhookで受信済みのイベントを表示しています。'
+                : 'リポジトリ名とアクセストークン（プライベートリポジトリの場合）を確認してください。'
+            }
           </div>`
         : '';
 
@@ -205,11 +209,12 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
                           const stateCls =
                             pr.state === 'merged' ? 'pill-pr-merged' : pr.state === 'closed' ? 'pill-pr-closed' : 'pill-pr-open';
                           const keys = pr.linked_issue_keys || [];
+                          const safeUrl = safeHttpUrl(pr.url);
                           return `
                             <tr>
                               <td><strong>#${esc(num)}</strong></td>
                               <td>
-                                ${pr.url ? `<a href="${esc(pr.url)}" target="_blank" rel="noopener" style="font-weight:600;color:#222;">${esc(pr.title)}</a>` : `<strong>${esc(pr.title)}</strong>`}
+                                ${safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener" style="font-weight:600;color:#222;">${esc(pr.title)}</a>` : `<strong>${esc(pr.title)}</strong>`}
                                 ${pr.head ? `<div class="text-xs text-muted">${esc(pr.head)} → ${esc(pr.base || '')}</div>` : ''}
                               </td>
                               <td>
@@ -256,10 +261,11 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
                         .map((c: ApiData) => {
                           const msg = (c.message || c.title || '').split('\n')[0];
                           const keys = c.linked_issue_keys || [];
+                          const safeUrl = safeHttpUrl(c.url);
                           return `
                             <tr>
                               <td><code>${esc(c.sha || '')}</code></td>
-                              <td>${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener" style="color:#222;">${esc(msg)}</a>` : esc(msg)}</td>
+                              <td>${safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener" style="color:#222;">${esc(msg)}</a>` : esc(msg)}</td>
                               <td>${keys.map((k: string) => `<a href="/view/${esc(k)}" data-nav="/view/${esc(k)}" style="font-weight:700;margin-right:4px;">${esc(k)}</a>`).join('') || '-'}</td>
                               <td class="text-sm">${esc(c.author || '')}</td>
                               <td class="text-xs text-muted">${esc(formatDateTime(c.date || c.created_at))}</td>
@@ -297,8 +303,14 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
         `;
       } else if (activeTab === 'files') {
         const items = res.items;
-        if (items && !Array.isArray(items) && items.content) {
-          const decoded = atob(items.content.replace(/\n/g, ''));
+        if (items && !Array.isArray(items) && typeof items.content === 'string') {
+          let decoded = '';
+          try {
+            const bytes = Uint8Array.from(atob(items.content.replace(/\n/g, '')), (ch) => ch.charCodeAt(0));
+            decoded = new TextDecoder('utf-8').decode(bytes);
+          } catch {
+            decoded = '（ファイルをデコードできませんでした）';
+          }
           bodyEl.innerHTML = `
             <div class="mb-2"><a href="#" id="gh-back-dir" style="display:inline-flex;align-items:center;gap:4px;">${ICONS.chevronLeft} フォルダ一覧に戻る</a> / <strong>${esc(items.path)}</strong></div>
             <div class="card"><pre style="margin:0;padding:14px;overflow:auto;font-size:12px;"><code>${esc(decoded)}</code></pre></div>

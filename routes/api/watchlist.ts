@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { IssueRow } from '#server/types.ts';
 
 type WatchlistItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'due_date' | 'priority_id' | 'updated_at'> & {
@@ -19,6 +20,7 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
+  const visible = visibleProjects(user, 'p.id');
   const { results } = await env.DB.prepare(
     `SELECT i.id, i.issue_key, i.summary, i.due_date, i.priority_id, i.updated_at,
               p.project_key, p.name as project_name,
@@ -29,11 +31,11 @@ export const GET = defineHandler(async (c) => {
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
-       WHERE w.user_id = ?
+       WHERE w.user_id = ? AND ${visible.sql}
        ORDER BY i.updated_at DESC
        LIMIT 30`
   )
-    .bind(user.id)
+    .bind(user.id, ...visible.params)
     .all<WatchlistItem>();
   return json({ items: results });
 });

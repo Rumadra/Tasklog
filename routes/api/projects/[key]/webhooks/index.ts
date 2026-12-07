@@ -2,7 +2,8 @@ import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, safeJsonParse } from '#server/http.ts';
 import { DEFAULT_EVENTS, isValidHttpUrl } from '#server/project-webhooks.ts';
-import { requireProject } from '#server/projects.ts';
+import { parseWebhookEvents } from '#server/webhooks.ts';
+import { requireProjectAdmin } from '#server/projects.ts';
 import type { ProjectWebhookRow } from '#server/types.ts';
 
 type WebhookListItem = Pick<
@@ -22,7 +23,7 @@ type WebhookListItem = Pick<
 
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, project } = await requireProjectAdmin(c);
   if (denied) return denied;
 
   const { results } = await env.DB.prepare(
@@ -43,17 +44,19 @@ export const GET = defineHandler(async (c) => {
 
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied, user, project } = await requireProject(c);
+  const { denied, user, project } = await requireProjectAdmin(c);
   if (denied) return denied;
 
   const body = await parseBody(request);
   const name = String(body.name || '').trim();
   const targetUrl = String(body.url || '').trim();
   const format = ['json', 'slack', 'discord'].includes(body.payload_format) ? body.payload_format : 'json';
-  const events = Array.isArray(body.events) && body.events.length > 0 ? body.events : DEFAULT_EVENTS;
   if (!name || !isValidHttpUrl(targetUrl)) {
     return error('Webhook名と有効なURL (https://...) を入力してください', 400);
   }
+  const parsed = body.events === undefined ? { events: DEFAULT_EVENTS, error: null } : parseWebhookEvents(body.events);
+  if (parsed.error !== null) return error(parsed.error, 400);
+  const events = parsed.events;
   const res = await env.DB.prepare(
     `INSERT INTO project_webhooks (project_id, name, url, secret, payload_format, events_json, active, created_by)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`

@@ -1,37 +1,48 @@
+import type { CloudContext } from 'void';
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
-import { json, parseBody, nowSql } from '#server/http.ts';
+import { json, error, parseBody, nowSql } from '#server/http.ts';
 import { requireIssue } from '#server/issues.ts';
+import { projectRole } from '#server/projects.ts';
+import type { IssueCommentRow } from '#server/types.ts';
+
+/** The comment named by `:id` on the issue, when the signed-in user wrote it or administers its project. */
+async function requireOwnComment(
+  c: CloudContext
+): Promise<{ denied: Response; comment: null } | { denied: null; comment: IssueCommentRow }> {
+  const id = digitsParam(c, 'id');
+  // Id 0 is not an id, and this path needs one.
+  if (id === null || !Number(id)) return { denied: apiNotFound(c), comment: null };
+  const { env } = apiContext(c);
+  const { denied, user, issue } = await requireIssue(c);
+  if (denied) return { denied, comment: null };
+  const comment = await env.DB.prepare('SELECT * FROM issue_comments WHERE id = ? AND issue_id = ?')
+    .bind(Number(id), issue.id)
+    .first<IssueCommentRow>();
+  if (!comment) return { denied: error('コメントが見つかりません', 404, 'NOT_FOUND'), comment: null };
+  if (comment.created_by !== user.id && (await projectRole(env.DB, user, issue.project_id)) !== 'admin') {
+    return { denied: error('コメントを変更できるのは投稿者とプロジェクト管理者だけです', 403, 'FORBIDDEN'), comment: null };
+  }
+  return { denied: null, comment };
+}
 
 // Comment edit
 export const PATCH = defineHandler(async (c) => {
-  const id = digitsParam(c, 'id');
-  if (id === null) return apiNotFound(c);
   const { request, env } = apiContext(c);
-  const { denied, issue } = await requireIssue(c);
+  const { denied, comment } = await requireOwnComment(c);
   if (denied) return denied;
-  const subId = Number(id);
-  // Id 0 is not an id, and this path needs one.
-  if (!subId) return apiNotFound(c);
-
   const body = await parseBody(request);
-  await env.DB.prepare('UPDATE issue_comments SET content = ?, updated_at = ? WHERE id = ? AND issue_id = ?')
-    .bind(String(body.content || ''), nowSql(), subId, issue.id)
+  await env.DB.prepare('UPDATE issue_comments SET content = ?, updated_at = ? WHERE id = ?')
+    .bind(String(body.content || ''), nowSql(), comment.id)
     .run();
   return json({ ok: true });
 });
 
 // Comment delete
 export const DELETE = defineHandler(async (c) => {
-  const id = digitsParam(c, 'id');
-  if (id === null) return apiNotFound(c);
   const { env } = apiContext(c);
-  const { denied, issue } = await requireIssue(c);
+  const { denied, comment } = await requireOwnComment(c);
   if (denied) return denied;
-  const subId = Number(id);
-  // Id 0 is not an id, and this path needs one.
-  if (!subId) return apiNotFound(c);
-
-  await env.DB.prepare('DELETE FROM issue_comments WHERE id = ? AND issue_id = ?').bind(subId, issue.id).run();
+  await env.DB.prepare('DELETE FROM issue_comments WHERE id = ?').bind(comment.id).run();
   return json({ ok: true });
 });

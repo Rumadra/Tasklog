@@ -1,5 +1,5 @@
 import { defineHandler } from 'void';
-import { requireAuth } from '#server/auth.ts';
+import { requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
 import { backlogGet, normalizeBacklogDomain } from '#server/import-export.ts';
@@ -8,7 +8,7 @@ import type { BacklogJson } from '#server/import-export.ts';
 // Test Backlog API v2 connection & list projects
 export const POST = defineHandler(async (c) => {
   const { request } = apiContext(c);
-  const { denied } = requireAuth(c.get('currentUser'));
+  const { denied } = requireNonGuest(c.get('currentUser'));
   if (denied) return denied;
   const body = await parseBody(request);
   const domain = normalizeBacklogDomain(body.domain);

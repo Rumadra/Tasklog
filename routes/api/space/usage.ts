@@ -1,28 +1,34 @@
 import { defineHandler } from 'void';
-import { requireAuth } from '#server/auth.ts';
+import { requireAdmin } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
 
 type CountRow = { c: number };
 
-// Space capacity / usage stats
+/** Cloudflare R2's free storage allowance, which the usage screen measures stored files against. */
+const R2_FREE_TIER_BYTES = 10 * 1024 * 1024 * 1024;
+
+// Space usage, counted from D1. Every file Tasklog stores in R2 has an `attachments` row with its size.
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
-  const { denied } = requireAuth(c.get('currentUser'));
+  const { denied } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
-  const [projCnt, issueCnt, commentCnt, wikiCnt, docCnt, userCnt, fileStats] = await Promise.all([
-    env.DB.prepare('SELECT COUNT(*) as c FROM projects WHERE archived = 0').first<CountRow>(),
-    env.DB.prepare('SELECT COUNT(*) as c FROM issues').first<CountRow>(),
-    env.DB.prepare('SELECT COUNT(*) as c FROM issue_comments').first<CountRow>(),
-    env.DB.prepare('SELECT COUNT(*) as c FROM wikis').first<CountRow>(),
-    env.DB.prepare('SELECT COUNT(*) as c FROM documents')
-      .first<CountRow>()
-      .catch(() => ({ c: 0 })),
-    env.DB.prepare('SELECT COUNT(*) as c FROM users').first<CountRow>(),
-    env.DB.prepare('SELECT COUNT(*) as c, COALESCE(SUM(size_bytes), 0) as bytes FROM attachments WHERE is_folder = 0').first<
-      CountRow & { bytes: number }
-    >(),
+  const [projRes, issueRes, commentRes, wikiRes, docRes, userRes, fileRes] = await env.DB.batch([
+    env.DB.prepare('SELECT COUNT(*) as c FROM projects WHERE archived = 0'),
+    env.DB.prepare('SELECT COUNT(*) as c FROM issues'),
+    env.DB.prepare('SELECT COUNT(*) as c FROM issue_comments'),
+    env.DB.prepare('SELECT COUNT(*) as c FROM wikis'),
+    env.DB.prepare('SELECT COUNT(*) as c FROM documents'),
+    env.DB.prepare("SELECT COUNT(*) as c FROM users WHERE status = 'active'"),
+    env.DB.prepare('SELECT COUNT(*) as c, COALESCE(SUM(size_bytes), 0) as bytes FROM attachments WHERE is_folder = 0'),
   ]);
+  const projCnt = projRes.results[0] as CountRow | undefined;
+  const issueCnt = issueRes.results[0] as CountRow | undefined;
+  const commentCnt = commentRes.results[0] as CountRow | undefined;
+  const wikiCnt = wikiRes.results[0] as CountRow | undefined;
+  const docCnt = docRes.results[0] as CountRow | undefined;
+  const userCnt = userRes.results[0] as CountRow | undefined;
+  const fileStats = fileRes.results[0] as (CountRow & { bytes: number }) | undefined;
   return json({
     projects: projCnt?.c || 0,
     issues: issueCnt?.c || 0,
@@ -32,6 +38,6 @@ export const GET = defineHandler(async (c) => {
     users: userCnt?.c || 0,
     files: fileStats?.c || 0,
     storageBytes: fileStats?.bytes || 0,
-    storageQuotaBytes: 10 * 1024 * 1024 * 1024, // 10GB Cloudflare R2 free tier
+    storageQuotaBytes: R2_FREE_TIER_BYTES,
   });
 });

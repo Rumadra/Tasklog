@@ -13,7 +13,88 @@ type MilestoneStat = Pick<MilestoneRow, 'id' | 'name' | 'start_date' | 'release_
 };
 type CategoryStat = Pick<CategoryRow, 'id' | 'name'> & { total_count: number; closed_count: number | null };
 type HomeMember = Pick<UserRow, 'id' | 'name' | 'avatar_color'> & Pick<ProjectMemberRow, 'role'>;
-type Burndown = { milestone: MilestoneStat; total: number; remaining: number; closed: number };
+type Burndown = {
+  milestone: MilestoneStat;
+  total: number;
+  remaining: number;
+  closed: number;
+  /** Open issues of the milestone at the end of each day from its start up to today, from the recorded status changes. */
+  series: { date: string; remaining: number }[];
+};
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The burndown of the milestone in progress: the first one with a start and a release date that is not over,
+ * or else the last one that ended. An issue counts from the day it was added until the day a status change
+ * closed it; an issue without status changes stays in the state it has now.
+ */
+type IssueStatAggRow = {
+  status_id: number | null;
+  milestone_id: number | null;
+  category_id: number | null;
+  cnt: number;
+};
+
+async function buildBurndown(
+  db: D1Database,
+  statuses: Pick<StatusRow, 'id' | 'name' | 'color' | 'is_closed'>[],
+  milestones: MilestoneStat[]
+): Promise<Burndown | null> {
+  const today = new Date().toISOString().slice(0, 10);
+  const dated = milestones.filter((m) => m.start_date && m.release_due_date && m.start_date <= m.release_due_date);
+  const milestone = dated.find((m) => m.release_due_date! >= today) ?? dated.at(-1);
+  if (!milestone || Number(milestone.total_count) === 0) return null;
+
+  const { results: issues } = await db
+    .prepare(
+      'SELECT i.id, i.created_at, COALESCE(s.is_closed, 0) AS is_closed FROM issues i LEFT JOIN statuses s ON s.id = i.status_id WHERE i.milestone_id = ?'
+    )
+    .bind(milestone.id)
+    .all<{ id: number; created_at: string; is_closed: number }>();
+  if (issues.length === 0) return null;
+
+  const closedByName = new Map(statuses.map((st) => [st.name, st.is_closed === 1]));
+  const { results: logs } = await db
+    .prepare(
+      `SELECT issue_id, created_at, change_log_json FROM issue_comments
+       WHERE issue_id IN (SELECT value FROM json_each(?)) AND change_log_json LIKE '%"status_id"%'
+       ORDER BY created_at ASC, id ASC`
+    )
+    .bind(JSON.stringify(issues.map((i) => i.id)))
+    .all<{ issue_id: number; created_at: string; change_log_json: string }>();
+
+  // Each issue's closed state over time: the state before its first status change, then the state after each one.
+  const timelines = new Map<number, { initiallyClosed: boolean; changes: { day: string; closed: boolean }[] }>();
+  for (const issue of issues) timelines.set(issue.id, { initiallyClosed: issue.is_closed === 1, changes: [] });
+  for (const log of logs) {
+    const timeline = timelines.get(log.issue_id);
+    const entry = (safeJsonParse(log.change_log_json, []) as { field?: string; old?: unknown; new?: unknown }[]).find(
+      (e) => e.field === 'status_id'
+    );
+    if (!timeline || !entry) continue;
+    if (timeline.changes.length === 0) timeline.initiallyClosed = closedByName.get(String(entry.old)) ?? false;
+    timeline.changes.push({ day: log.created_at.slice(0, 10), closed: closedByName.get(String(entry.new)) ?? false });
+  }
+
+  const series: Burndown['series'] = [];
+  const last = milestone.release_due_date! < today ? milestone.release_due_date! : today;
+  for (let t = Date.parse(milestone.start_date!); t <= Date.parse(last); t += DAY_MS) {
+    const day = new Date(t).toISOString().slice(0, 10);
+    let remaining = 0;
+    for (const issue of issues) {
+      if (issue.created_at.slice(0, 10) > day) continue;
+      const timeline = timelines.get(issue.id)!;
+      const closed = timeline.changes.filter((ch) => ch.day <= day).at(-1)?.closed ?? timeline.initiallyClosed;
+      if (!closed) remaining++;
+    }
+    series.push({ date: day, remaining });
+  }
+
+  const total = issues.length;
+  const closed = issues.filter((i) => i.is_closed === 1).length;
+  return { milestone, total, remaining: total - closed, closed, series };
+}
 
 // Project Home summary
 export const GET = defineHandler(async (c) => {
@@ -24,91 +105,95 @@ export const GET = defineHandler(async (c) => {
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
   const actTypeClause = buildActivityTypeClause(activityFilter);
 
-  const [statusStats, milestoneStats, categoryStats, membersRes, activitiesRes] = await Promise.all([
+  const [statusesRes, milestonesRes, categoriesRes, issueAggRes, membersRes, activitiesRes] = await env.DB.batch([
+    env.DB.prepare('SELECT id, name, color, is_closed FROM statuses WHERE project_id = ? ORDER BY display_order ASC').bind(project.id),
+    env.DB.prepare('SELECT id, name, start_date, release_due_date FROM milestones WHERE project_id = ? AND archived = 0 ORDER BY release_due_date ASC, id ASC').bind(
+      project.id
+    ),
+    env.DB.prepare('SELECT id, name FROM categories WHERE project_id = ? ORDER BY name ASC').bind(project.id),
+    // Single covering index scan across `idx_issues_proj_stats` computes status, milestone, and category stats together.
+    env.DB.prepare('SELECT status_id, milestone_id, category_id, COUNT(*) as cnt FROM issues WHERE project_id = ? GROUP BY status_id, milestone_id, category_id').bind(
+      project.id
+    ),
     env.DB.prepare(
-      `SELECT s.id, s.name, s.color, s.is_closed, COUNT(i.id) as count
-         FROM statuses s
-         LEFT JOIN issues i ON i.status_id = s.id AND i.project_id = s.project_id
-         WHERE s.project_id = ?
-         GROUP BY s.id
-         ORDER BY s.display_order ASC`
-    )
-      .bind(project.id)
-      .all<StatusStat>(),
-    env.DB.prepare(
-      `SELECT m.id, m.name, m.start_date, m.release_due_date,
-                COUNT(i.id) as total_count,
-                SUM(CASE WHEN COALESCE(s.is_closed, 0) = 1 THEN 1 ELSE 0 END) as closed_count
-         FROM milestones m
-         LEFT JOIN issues i ON i.milestone_id = m.id
-         LEFT JOIN statuses s ON s.id = i.status_id
-         WHERE m.project_id = ? AND m.archived = 0
-         GROUP BY m.id
-         ORDER BY m.release_due_date ASC, m.id ASC`
-    )
-      .bind(project.id)
-      .all<MilestoneStat>(),
-    env.DB.prepare(
-      `SELECT c.id, c.name, COUNT(i.id) as total_count,
-                SUM(CASE WHEN COALESCE(s.is_closed, 0) = 1 THEN 1 ELSE 0 END) as closed_count
-         FROM categories c
-         LEFT JOIN issues i ON i.category_id = c.id
-         LEFT JOIN statuses s ON s.id = i.status_id
-         WHERE c.project_id = ?
-         GROUP BY c.id
-         ORDER BY c.name ASC`
-    )
-      .bind(project.id)
-      .all<CategoryStat>(),
-    env.DB.prepare(
-      `SELECT u.id, u.name, u.avatar_color, pm.role
+      `SELECT u.id, u.name, u.avatar_color, CASE WHEN u.role = 'guest' THEN 'member' ELSE pm.role END AS role
          FROM project_members pm JOIN users u ON u.id = pm.user_id
          WHERE pm.project_id = ? ORDER BY u.name ASC`
-    )
-      .bind(project.id)
-      .all<HomeMember>(),
+    ).bind(project.id),
     env.DB.prepare(
-      `SELECT a.*, p.project_key, p.name as project_name,
-                u.name as user_name, u.user_id as user_handle, u.avatar_color as user_color,
-                i.issue_key, i.summary as issue_summary,
-                w.name as wiki_name,
-                (SELECT COUNT(*) FROM stars s WHERE s.target_type = 'activity' AND s.target_id = a.id) as star_count
-         FROM activities a
+      `WITH page AS (
+         SELECT a.*
+           FROM activities a
+           WHERE a.project_id = ? ${actTypeClause ? `AND ${actTypeClause}` : ''}
+           ORDER BY a.created_at DESC
+           LIMIT 50
+       )
+       SELECT a.*, p.project_key, p.name as project_name,
+              u.name as user_name, u.user_id as user_handle, u.avatar_color as user_color,
+              i.issue_key, i.summary as issue_summary,
+              w.name as wiki_name,
+              COALESCE(sc.star_count, 0) as star_count
+         FROM page a
          LEFT JOIN projects p ON p.id = a.project_id
          LEFT JOIN users u ON u.id = a.created_by
          LEFT JOIN issues i ON i.id = a.issue_id
          LEFT JOIN wikis w ON w.id = a.wiki_id
-         WHERE a.project_id = ? ${actTypeClause ? `AND ${actTypeClause}` : ''}
-         ORDER BY a.created_at DESC
-         LIMIT 50`
-    )
-      .bind(project.id)
-      .all<ActivityFeedRow>(),
+         LEFT JOIN (
+           SELECT target_id, COUNT(*) AS star_count
+             FROM stars
+             WHERE target_type = 'activity' AND target_id IN (SELECT id FROM page)
+             GROUP BY target_id
+         ) sc ON sc.target_id = a.id
+         ORDER BY a.created_at DESC`
+    ).bind(project.id),
   ]);
 
-  // Compute burndown data for first active milestone with dates
-  const msList = milestoneStats.results;
-  const activeMs = msList.find((m) => m.start_date && m.release_due_date) || msList.at(0);
-  let burndown: Burndown | null = null;
-  if (activeMs && Number(activeMs.total_count) > 0) {
-    const total = Number(activeMs.total_count || 0);
-    const closed = Number(activeMs.closed_count || 0);
-    burndown = {
-      milestone: activeMs,
-      total,
-      remaining: Math.max(0, total - closed),
-      closed,
-    };
+  const rawStatuses = statusesRes.results as Pick<StatusRow, 'id' | 'name' | 'color' | 'is_closed'>[];
+  const closedStatusIds = new Set(rawStatuses.filter((s) => s.is_closed === 1).map((s) => s.id));
+  const statusTotals = new Map<number, number>();
+  const milestoneTotals = new Map<number, { total: number; closed: number }>();
+  const categoryTotals = new Map<number, { total: number; closed: number }>();
+
+  for (const row of issueAggRes.results as IssueStatAggRow[]) {
+    const cnt = Number(row.cnt) || 0;
+    const isClosed = row.status_id !== null && closedStatusIds.has(row.status_id);
+    if (row.status_id !== null) statusTotals.set(row.status_id, (statusTotals.get(row.status_id) || 0) + cnt);
+    if (row.milestone_id !== null) {
+      const cur = milestoneTotals.get(row.milestone_id) || { total: 0, closed: 0 };
+      cur.total += cnt;
+      if (isClosed) cur.closed += cnt;
+      milestoneTotals.set(row.milestone_id, cur);
+    }
+    if (row.category_id !== null) {
+      const cur = categoryTotals.get(row.category_id) || { total: 0, closed: 0 };
+      cur.total += cnt;
+      if (isClosed) cur.closed += cnt;
+      categoryTotals.set(row.category_id, cur);
+    }
   }
+
+  const statusStats: StatusStat[] = rawStatuses.map((s) => ({ ...s, count: statusTotals.get(s.id) || 0 }));
+  const msList: MilestoneStat[] = (milestonesRes.results as Pick<MilestoneRow, 'id' | 'name' | 'start_date' | 'release_due_date'>[]).map(
+    (m) => {
+      const counts = milestoneTotals.get(m.id);
+      return { ...m, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
+    }
+  );
+  const categoryStats: CategoryStat[] = (categoriesRes.results as Pick<CategoryRow, 'id' | 'name'>[]).map((cat) => {
+    const counts = categoryTotals.get(cat.id);
+    return { ...cat, total_count: counts?.total || 0, closed_count: counts?.closed || 0 };
+  });
+
+  const burndown = project.chart_enabled ? await buildBurndown(env.DB, rawStatuses, msList) : null;
 
   return json({
     project,
-    statusStats: statusStats.results,
+    statusStats,
     milestoneStats: msList,
-    categoryStats: categoryStats.results,
-    members: membersRes.results,
+    categoryStats,
+    members: membersRes.results as HomeMember[],
     burndown,
-    activities: activitiesRes.results.map((a) => ({
+    activities: (activitiesRes.results as ActivityFeedRow[]).map((a) => ({
       ...a,
       content: safeJsonParse(a.content_json, {}),
     })),

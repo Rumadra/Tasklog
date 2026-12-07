@@ -1,5 +1,5 @@
-import { api, esc, ICONS, formatDateShort, type ApiData } from '../api.ts';
-import { renderActivityList, bindStarButtons } from './dashboard.ts';
+import { api, esc, safeColor, ICONS, formatDateShort, type ApiData } from '../api.ts';
+import { renderActivityList, bindStarButtons, startFeedVisit } from './dashboard.ts';
 import { toggleAiDrawer } from './ai-panel.ts';
 
 const ACT_FILTER_LABELS: Record<string, string> = {
@@ -16,30 +16,37 @@ function renderBurndownSvg(burndown: ApiData): string {
     return `
       <div style="padding:14px 4px;font-size:12px;color:#555;">
         <div>現在進行中のマイルストーンはありません。</div>
-        <div class="text-xs text-muted mt-2">マイルストーンに開始日・終了日と課題を設定するとバーンダウンチャートが表示されます。</div>
+        <div class="text-xs text-muted mt-2">マイルストーンに開始日・リリース予定日と課題を設定するとバーンダウンチャートが表示されます。</div>
       </div>
     `;
   }
   const { milestone, total, remaining, closed } = burndown;
+  const series: { date: string; remaining: number }[] = burndown.series || [];
   const pctDone = total > 0 ? Math.round((closed / total) * 100) : 0;
-  const remY = 18 + Math.round((1 - remaining / Math.max(1, total)) * 84);
+  const top = Math.max(total, ...series.map((p) => p.remaining));
+  const startMs = Date.parse(milestone.start_date);
+  const spanDays = Math.max(1, Math.round((Date.parse(milestone.release_due_date) - startMs) / 86400000));
+  const x = (date: string) => 28 + Math.round(((Date.parse(date) - startMs) / 86400000 / spanDays) * 258);
+  const y = (count: number) => 102 - Math.round((count / Math.max(1, top)) * 84);
+  const points = series.map((p) => `${x(p.date)},${y(p.remaining)}`).join(' ');
+  const lastPoint = series.at(-1);
   return `
     <div>
       <div class="flex justify-between items-center text-xs mb-2">
-        <strong style="color:#00836b;">${esc(milestone.name)}</strong>
+        <strong style="color:var(--link);">${esc(milestone.name)}</strong>
         <span class="text-muted">残 ${remaining} / 計 ${total}件 (${pctDone}%完了)</span>
       </div>
-      <svg viewBox="0 0 300 120" style="width:100%;height:120px;display:block;">
+      <svg viewBox="0 0 300 120" style="width:100%;height:120px;display:block;" role="img" aria-label="${esc(milestone.name)} のバーンダウンチャート">
         <line x1="28" y1="18" x2="28" y2="102" stroke="#dcdcdc" stroke-width="1"/>
         <line x1="28" y1="102" x2="286" y2="102" stroke="#dcdcdc" stroke-width="1"/>
         <line x1="28" y1="60" x2="286" y2="60" stroke="#efefef" stroke-width="1"/>
-        <line x1="28" y1="18" x2="286" y2="102" stroke="#b8c9c2" stroke-width="1.5" stroke-dasharray="4 3"/>
-        <polyline points="28,18 110,${Math.round((18 + remY) / 2)} 190,${remY}" fill="none" stroke="#4caf93" stroke-width="2.4"/>
-        <circle cx="190" cy="${remY}" r="4" fill="#4caf93"/>
-        <text x="24" y="21" text-anchor="end" font-size="9" fill="#888">${total}</text>
+        <line x1="28" y1="${y(total)}" x2="286" y2="102" stroke="#b8c9c2" stroke-width="1.5" stroke-dasharray="4 3"/>
+        ${series.length > 1 ? `<polyline points="${points}" fill="none" stroke="#4caf93" stroke-width="2.4"/>` : ''}
+        ${lastPoint ? `<circle cx="${x(lastPoint.date)}" cy="${y(lastPoint.remaining)}" r="4" fill="#4caf93"><title>${esc(lastPoint.date)} 残 ${lastPoint.remaining}件</title></circle>` : ''}
+        <text x="24" y="${y(top) + 3}" text-anchor="end" font-size="9" fill="#888">${top}</text>
         <text x="24" y="105" text-anchor="end" font-size="9" fill="#888">0</text>
-        <text x="28" y="116" font-size="9" fill="#888">${esc(formatDateShort(milestone.start_date) || '開始')}</text>
-        <text x="286" y="116" text-anchor="end" font-size="9" fill="#888">${esc(formatDateShort(milestone.release_due_date) || '終了')}</text>
+        <text x="28" y="116" font-size="9" fill="#888">${esc(formatDateShort(milestone.start_date))}</text>
+        <text x="286" y="116" text-anchor="end" font-size="9" fill="#888">${esc(formatDateShort(milestone.release_due_date))}</text>
       </svg>
     </div>
   `;
@@ -47,6 +54,7 @@ function renderBurndownSvg(burndown: ApiData): string {
 
 export async function renderProjectHome(container: HTMLElement, projectKey: string) {
   let activityFilter = 'all';
+  const newSince = startFeedVisit(`project:${projectKey}`);
 
   async function load() {
     const data = await api(`/api/projects/${encodeURIComponent(projectKey)}/home?activityFilter=${activityFilter}`);
@@ -71,7 +79,7 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
         (s: ApiData) => `
         <a href="/projects/${esc(projectKey)}/issues?statusId=${s.id}" data-nav="/projects/${esc(projectKey)}/issues?statusId=${s.id}" class="status-stat-item">
           <span class="status-stat-name" title="${esc(s.name)}">${esc(s.name)}</span>
-          <span class="status-stat-pill" style="background:${esc(s.color)}">${s.count}</span>
+          <span class="status-stat-pill" style="background:${safeColor(s.color, '#4488C5')}">${s.count}</span>
         </a>
       `
       )
@@ -133,7 +141,7 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
           </div>
 
           <div class="card">
-            ${renderActivityList(data.activities)}
+            ${renderActivityList(data.activities, newSince)}
           </div>
         </div>
 
@@ -150,20 +158,24 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
             </div>
           </section>
 
-          <section>
+          ${
+            data.project.chart_enabled
+              ? `<section>
             <div class="bl-section-head">
               <strong style="font-size:14px;">バーンダウンチャート</strong>
             </div>
             <div class="card card-body" style="padding:12px 14px;">
               ${renderBurndownSvg(data.burndown)}
             </div>
-          </section>
+          </section>`
+              : ''
+          }
 
           <section>
             <div class="bl-section-head">
               <strong style="font-size:14px;">マイルストーン</strong>
               <div class="flex gap-1">
-                <a href="/projects/${esc(projectKey)}/gantt" data-nav="/projects/${esc(projectKey)}/gantt" class="btn-circle" title="ガントチャートを見る">${ICONS.gantt}</a>
+                ${data.project.chart_enabled ? `<a href="/projects/${esc(projectKey)}/gantt" data-nav="/projects/${esc(projectKey)}/gantt" class="btn-circle" title="ガントチャートを見る">${ICONS.gantt}</a>` : ''}
                 <a href="/projects/${esc(projectKey)}/settings?tab=milestones" data-nav="/projects/${esc(projectKey)}/settings?tab=milestones" class="btn-circle" title="マイルストーンを編集">${ICONS.edit}</a>
               </div>
             </div>
@@ -198,7 +210,7 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
         ${Object.entries(ACT_FILTER_LABELS)
           .map(
             ([k, lbl]) =>
-              `<div class="dropdown-item" data-act-f="${k}" style="${activityFilter === k ? 'font-weight:700;color:#00836b;' : ''}">${activityFilter === k ? `<span class="dd-icon">${ICONS.check}</span>` : ''}${esc(lbl)}</div>`
+              `<div class="dropdown-item" data-act-f="${k}" style="${activityFilter === k ? 'font-weight:700;color:var(--link);' : ''}">${activityFilter === k ? `<span class="dd-icon">${ICONS.check}</span>` : ''}${esc(lbl)}</div>`
           )
           .join('')}
       `;

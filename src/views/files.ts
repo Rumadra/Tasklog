@@ -84,8 +84,8 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
                     <th style="width:34px;"></th>
                     <th>名前</th>
                     <th style="width:96px;">サイズ</th>
-                    <th style="width:120px;">更新者</th>
-                    <th style="width:136px;">更新日時</th>
+                    <th style="width:120px;">登録者</th>
+                    <th style="width:136px;">登録日時</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -99,7 +99,8 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
                       ? items
                           .map((it: ApiData) => {
                             if (it.is_folder) {
-                              const nextPath = currentFolder === '/' ? `/${it.filename}` : `${currentFolder}/${it.filename}`;
+                              const parentPath = it.folder_path || '/';
+                              const nextPath = parentPath === '/' ? `/${it.filename}` : `${parentPath}/${it.filename}`;
                               return `
                                 <tr>
                                   <td style="text-align:center;"><input type="checkbox" class="file-chk" data-fid="${it.id}" ${selectedIds.has(it.id) ? 'checked' : ''} /></td>
@@ -133,7 +134,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
         <!-- Right Sidebar -->
         <div class="flex" style="flex-direction:column;gap:18px;">
           <section>
-            <div class="bl-section-head"><strong style="font-size:13px;">最近更新されたファイル</strong></div>
+            <div class="bl-section-head"><strong style="font-size:13px;">最近追加されたファイル</strong></div>
             <div class="card">
               ${
                 recentFiles.length
@@ -147,7 +148,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
                     `
                       )
                       .join('')
-                  : '<div class="empty-state" style="padding:20px;">最近更新されたファイルはありません</div>'
+                  : '<div class="empty-state" style="padding:20px;">最近追加されたファイルはありません</div>'
               }
             </div>
           </section>
@@ -157,7 +158,7 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
             <div class="card card-body" style="padding:14px;">
               <form id="files-search-form">
                 <div class="form-group">
-                  <label class="form-label">更新者</label>
+                  <label class="form-label">登録者</label>
                   <div class="assignee-filter-wrap">
                     <select class="form-control" id="files-uploader-sel">
                       <option value=""></option>
@@ -235,21 +236,34 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
     });
     container.querySelectorAll<HTMLElement>('.file-act-delete').forEach((btn) => {
       btn.onclick = async () => {
-        if (!confirm(`選択中の ${selectedIds.size} 件を削除しますか？`)) return;
+        const folders = items.filter((x: ApiData) => selectedIds.has(x.id) && x.is_folder).length;
+        const note = folders > 0 ? `\nフォルダ ${folders} 件は中のファイルもすべて削除されます。` : '';
+        if (!confirm(`選択中の ${selectedIds.size} 件を削除しますか？${note}`)) return;
+        let deleted = 0;
         for (const id of selectedIds) {
-          await api(`/api/attachments/${id}`, { method: 'DELETE' });
+          const res = await api(`/api/attachments/${id}`, { method: 'DELETE' });
+          deleted += res.deleted;
         }
-        toast('削除しました');
+        toast(`${deleted} 件を削除しました`);
         selectedIds.clear();
         load();
       };
     });
     container.querySelectorAll<HTMLElement>('.file-act-download').forEach((btn) => {
       btn.onclick = () => {
-        for (const id of selectedIds) {
-          const item = items.find((x: ApiData) => x.id === id);
-          if (item && !item.is_folder) window.open(`/api/attachments/${id}/download`, '_blank');
+        const files = items.filter((x: ApiData) => selectedIds.has(x.id) && !x.is_folder);
+        if (files.length === 0) {
+          toast('フォルダはダウンロードできません。ファイルを選択してください', 'error');
+          return;
         }
+        // Download links, unlike new windows, are not stopped by the popup blocker after the first one.
+        for (const item of files) {
+          const link = document.createElement('a');
+          link.href = `/api/attachments/${item.id}/download?download=1`;
+          link.download = item.filename;
+          link.click();
+        }
+        if (files.length < selectedIds.size) toast('選択中のフォルダはダウンロードの対象外です');
       };
     });
 
@@ -284,16 +298,19 @@ export async function renderFiles(container: HTMLElement, projectKey: string) {
       e.preventDefault();
       searchQ = container.querySelector<HTMLInputElement>('#files-kw-input')!.value.trim();
       uploaderId = container.querySelector<HTMLSelectElement>('#files-uploader-sel')!.value;
+      selectedIds.clear();
       load();
     };
     container.querySelector<HTMLElement>('#files-uploader-me')!.onclick = () => {
       const myId = String(state.user?.id || '');
       uploaderId = String(uploaderId) === myId ? '' : myId;
+      selectedIds.clear();
       load();
     };
     container.querySelector<HTMLElement>('#files-search-clear')!.onclick = () => {
       searchQ = '';
       uploaderId = '';
+      selectedIds.clear();
       load();
     };
   }

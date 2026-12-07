@@ -1,4 +1,5 @@
 import { nowSql, safeJsonParse } from './http.ts';
+import { DEFAULT_EVENTS, isValidHttpUrl } from './project-webhooks.ts';
 import type { BackgroundContext } from './db.ts';
 import type { Env, ProjectRow, ProjectWebhookRow } from './types.ts';
 
@@ -43,6 +44,14 @@ const EVENT_LABELS: Record<string, string> = {
   'webhook.test': 'テスト通知を送信しました',
 };
 
+/** Escapes user-controlled text for Slack mrkdwn so `<...>` links/mentions and `&` are not interpreted. */
+function escapeSlackMrkdwn(text: unknown): string {
+  return String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 function buildPayload(
   format: string,
   { event, project, actor, payload, appUrl }: WebhookEvent & { appUrl: string }
@@ -60,12 +69,16 @@ function buildPayload(
       : `${baseUrl}/projects/${project?.project_key || ''}`;
 
   if (format === 'slack') {
+    const safeProjKey = escapeSlackMrkdwn(project?.project_key || '');
+    const safeActor = escapeSlackMrkdwn(actorName);
+    const safeSummary = escapeSlackMrkdwn(summary).replace(/[\r\n]+/g, ' ');
+    const safeIssueKey = escapeSlackMrkdwn(issueKey);
     const titleLine = issueKey
-      ? `[${project?.project_key || ''}] ${actorName} が${label}: <${targetUrl}|${issueKey} ${summary}>`
-      : `[${project?.project_key || ''}] ${actorName} が${label}: ${summary}`;
+      ? `[${safeProjKey}] ${safeActor} が${label}: <${targetUrl}|${safeIssueKey} ${safeSummary}>`
+      : `[${safeProjKey}] ${safeActor} が${label}: ${safeSummary}`;
     const lines = [titleLine];
-    if (payload?.status_name) lines.push(`状態: *${payload.status_name}*`);
-    if (comment) lines.push(`> ${String(comment).slice(0, 300)}`);
+    if (payload?.status_name) lines.push(`状態: *${escapeSlackMrkdwn(payload.status_name)}*`);
+    if (comment) lines.push(`> ${escapeSlackMrkdwn(String(comment).slice(0, 300))}`);
     return {
       text: lines.join('\n'),
       blocks: [
@@ -90,6 +103,7 @@ function buildPayload(
     };
     return {
       content: `[${project?.project_key || 'TASKLOG'}] ${actorName} が${label}`,
+      allowed_mentions: { parse: [] },
       embeds: [
         {
           title: issueKey ? `${issueKey} ${summary}` : summary || label,
@@ -145,32 +159,51 @@ export async function deliverSingleWebhook(
   let statusCode = 0;
   let ok = false;
   let excerpt = '';
-  try {
-    const res = await fetch(webhook.url, {
-      method: 'POST',
-      headers,
-      body: bodyStr,
-      signal: AbortSignal.timeout(8000),
-    });
-    statusCode = res.status;
-    ok = res.ok;
-    excerpt = (await res.text().catch(() => '')).slice(0, 240);
-  } catch (err) {
-    excerpt = String((err as Error | undefined)?.message || 'Network error').slice(0, 240);
+  if (!isValidHttpUrl(webhook.url)) {
+    excerpt = '許可されていないWebhook URLです';
+  } else {
+    try {
+      const res = await fetch(webhook.url, {
+        method: 'POST',
+        headers,
+        body: bodyStr,
+        redirect: 'manual',
+        signal: AbortSignal.timeout(8000),
+      });
+      statusCode = res.status;
+      await res.body?.cancel().catch(() => {});
+      if (res.status >= 300 && res.status < 400) {
+        ok = false;
+        excerpt = `リダイレクトは許可されていません (HTTP ${res.status})`;
+      } else {
+        ok = res.ok;
+        excerpt = `HTTP ${statusCode}${res.statusText ? ` ${res.statusText}` : ''}`.slice(0, 240);
+      }
+    } catch (err) {
+      excerpt = String((err as Error | undefined)?.message || 'Network error').slice(0, 240);
+    }
   }
   const durationMs = Date.now() - started;
   const now = nowSql();
 
   try {
-    await env.DB.prepare(`UPDATE project_webhooks SET last_status = ?, last_error = ?, last_triggered_at = ? WHERE id = ?`)
-      .bind(statusCode, ok ? '' : excerpt, now, webhook.id)
-      .run();
-    await env.DB.prepare(
-      `INSERT INTO webhook_deliveries (webhook_id, event, status_code, ok, response_excerpt, duration_ms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(webhook.id, event, statusCode, ok ? 1 : 0, excerpt, durationMs, now)
-      .run();
+    await env.DB.batch([
+      env.DB.prepare(`UPDATE project_webhooks SET last_status = ?, last_error = ?, last_triggered_at = ? WHERE id = ?`).bind(
+        statusCode,
+        ok ? '' : excerpt,
+        now,
+        webhook.id
+      ),
+      env.DB.prepare(
+        `INSERT INTO webhook_deliveries (webhook_id, event, status_code, ok, response_excerpt, duration_ms, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      ).bind(webhook.id, event, statusCode, ok ? 1 : 0, excerpt, durationMs, now),
+      env.DB.prepare(
+        `DELETE FROM webhook_deliveries
+         WHERE webhook_id = ?
+           AND id < COALESCE((SELECT id FROM webhook_deliveries WHERE webhook_id = ? ORDER BY id DESC LIMIT 1 OFFSET 49), 0)`
+      ).bind(webhook.id, webhook.id),
+    ]);
   } catch (err) {
     console.error('Failed to record webhook delivery:', err);
   }
@@ -218,4 +251,14 @@ export function dispatchProjectWebhooks(
     ctx.waitUntil(work);
   }
   return work;
+}
+
+/** The events a webhook subscribes to, from a request: one or more of `DEFAULT_EVENTS`, or an error message. */
+export function parseWebhookEvents(raw: unknown): { events: string[]; error: null } | { events: null; error: string } {
+  if (!Array.isArray(raw)) return { events: null, error: 'events はイベント名の配列で指定してください' };
+  const events = [...new Set(raw.map(String))];
+  const unknown = events.find((e) => !DEFAULT_EVENTS.includes(e));
+  if (unknown) return { events: null, error: `通知できないイベントです: ${unknown}` };
+  if (events.length === 0) return { events: null, error: '通知するイベントを1つ以上選択してください' };
+  return { events, error: null };
 }

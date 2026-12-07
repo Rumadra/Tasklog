@@ -1,0 +1,29 @@
+/* The AI entry points are shown only while AI answers; app.ts sets data-ai from /api/bootstrap. */
+body[data-ai='off'] :is(.ai-pill, #nav-ai-btn, #sidebar-ai-btn, .ai-suggest-box) {
+  display: none !important;
+}
+
+.team-member-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 8px;
+  border: 1px solid #e5e5e5;
+  border-radius: 12px;
+  background: #f7f7f7;
+  font-size: 12px;
+}
+
+.team-member-chip button {
+  border: none;
+  background: none;
+  color: #999;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+}
+
+.team-member-chip button:hover {
+  color: #d9534f;
+}

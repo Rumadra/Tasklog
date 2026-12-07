@@ -44,6 +44,29 @@ async function bGet(path: string): Promise<BacklogJson> {
   return res.json();
 }
 
+/** What the export could not carry; printed at the end so that a partial export is never reported as complete. */
+const warnings: string[] = [];
+function warn(message: string): void {
+  warnings.push(message);
+  console.warn(`Warning: ${message}`);
+}
+
+/** Every comment of an issue, oldest first. Backlog returns at most 100 per request, so this pages by comment id. */
+async function allComments(issueId: number): Promise<BacklogJson[]> {
+  const comments: BacklogJson[] = [];
+  for (let lastId = 0; ;) {
+    const page: BacklogJson = await bGet(`/issues/${issueId}/comments?count=100&order=asc&minId=${lastId}`);
+    const batch: BacklogJson[] = Array.isArray(page) ? page : [];
+    // Whether minId is inclusive or not, only comments after the last one seen are new.
+    const fresh = batch.filter((c) => c.id > lastId);
+    comments.push(...fresh);
+    if (fresh.length === 0 || batch.length < 100) return comments;
+    lastId = fresh[fresh.length - 1].id;
+  }
+}
+
+const ISSUE_LIMIT = 10000;
+
 console.log(`Exporting ${domain} / ${projectKey} ...`);
 const [proj, types, statuses, categories, versions, wikiList] = await Promise.all([
   bGet(`/projects/${encodeURIComponent(projectKey)}`),
@@ -51,16 +74,20 @@ const [proj, types, statuses, categories, versions, wikiList] = await Promise.al
   bGet(`/projects/${encodeURIComponent(projectKey)}/statuses`),
   bGet(`/projects/${encodeURIComponent(projectKey)}/categories`),
   bGet(`/projects/${encodeURIComponent(projectKey)}/versions`),
-  bGet(`/wikis?projectIdOrKey=${encodeURIComponent(projectKey)}`).catch(() => []),
+  bGet(`/wikis?projectIdOrKey=${encodeURIComponent(projectKey)}`).catch((err: Error) => {
+    warn(`The wiki list could not be read, so no wiki page was exported (${err.message}).`);
+    return [];
+  }),
 ]);
 
 const allIssues: BacklogJson[] = [];
-for (let offset = 0; offset < 10000; offset += 100) {
+for (let offset = 0; offset < ISSUE_LIMIT; offset += 100) {
   const batch = await bGet(`/issues?projectId[]=${proj.id}&count=100&offset=${offset}&sort=created&order=asc`);
   if (!Array.isArray(batch) || batch.length === 0) break;
   allIssues.push(...batch);
   console.log(`  Fetched ${allIssues.length} issues...`);
   if (batch.length < 100) break;
+  if (offset + 100 >= ISSUE_LIMIT) warn(`The project has more than ${ISSUE_LIMIT} issues; only the first ${ISSUE_LIMIT} were exported.`);
 }
 
 const idToKey = Object.fromEntries(allIssues.map((i) => [i.id, i.issueKey]));
@@ -68,8 +95,7 @@ const issues: Record<string, unknown>[] = [];
 for (const i of allIssues) {
   let comments: ExportedComment[] = [];
   try {
-    const cm = await bGet(`/issues/${i.id}/comments?count=100&order=asc`);
-    comments = (cm || [])
+    comments = (await allComments(i.id))
       .filter((c: BacklogJson) => c.content)
       .map((c: BacklogJson) => ({
         content: c.content,
@@ -77,7 +103,7 @@ for (const i of allIssues) {
         created_at: (c.created || '').replace('T', ' ').slice(0, 19),
       }));
   } catch (err) {
-    console.warn(`Skipped the comments of issue ${i.issueKey}:`, err);
+    warn(`The comments of ${i.issueKey} could not be read (${(err as Error).message}).`);
   }
   issues.push({
     key_id: i.keyId,
@@ -89,7 +115,7 @@ for (const i of allIssues) {
     status_name: i.status?.name,
     priority_id: i.priority?.id || 3,
     category_name: i.category?.[0]?.name || null,
-    milestone_name: i.milestone?.[0]?.name || i.versions?.[0]?.name || null,
+    milestone_name: i.milestone?.[0]?.name || null,
     start_date: (i.startDate || '').slice(0, 10),
     due_date: (i.dueDate || '').slice(0, 10),
     estimated_hours: i.estimatedHours ?? null,
@@ -109,7 +135,7 @@ for (const w of wikiList || []) {
       tags: (detail.tags || []).map((t: BacklogJson) => t.name),
     });
   } catch (err) {
-    console.warn(`Skipped wiki ${w.id}:`, err);
+    warn(`Wiki page ${w.name || w.id} could not be read (${(err as Error).message}).`);
   }
 }
 
@@ -141,4 +167,8 @@ const bundle = {
 };
 
 fs.writeFileSync(outPath, JSON.stringify(bundle, null, 2), 'utf-8');
-console.log(`Done! Saved ${issues.length} issues and ${wikis.length} wiki pages to ${outPath}`);
+console.log(`Saved ${issues.length} issues and ${wikis.length} wiki pages to ${outPath}`);
+if (warnings.length > 0) {
+  console.log(`The export is incomplete (${warnings.length} warning${warnings.length === 1 ? '' : 's'}):`);
+  for (const message of warnings) console.log(`  - ${message}`);
+}

@@ -1,0 +1,181 @@
+import { randomHex, requestSession, sha256Hex, sqlTime } from './auth.ts';
+import { error, safeJsonParse } from './http.ts';
+import { matchTotp } from './totp.ts';
+import type { UserRow } from './types.ts';
+
+/** `off`: no secret. `pending`: a secret waits for its first code. `on`: confirmed; sign-in asks for a code. */
+export type MfaState = 'off' | 'pending' | 'on';
+
+export type MfaUser = Pick<UserRow, 'id' | 'mfa_secret' | 'mfa_enabled_at' | 'mfa_recovery_json' | 'mfa_last_counter'>;
+
+export const MFA_USER_COLUMNS = 'mfa_secret, mfa_enabled_at, mfa_recovery_json, mfa_last_counter';
+
+export type MfaAccount = MfaUser & Pick<UserRow, 'email' | 'name' | 'password_hash'>;
+
+/** The user's two-step verification columns, with what re-checking their password needs. */
+export async function loadMfaAccount(db: D1Database, userId: number): Promise<MfaAccount | null> {
+  return db.prepare(`SELECT id, email, name, password_hash, ${MFA_USER_COLUMNS} FROM users WHERE id = ?`).bind(userId).first<MfaAccount>();
+}
+
+/**
+ * Two-step verification changes only from a signed-in browser session, so that an API key alone
+ * cannot turn it on for someone else's phone and lock its owner out.
+ */
+export async function sessionOnlyError(request: Request, db: D1Database, userId: number): Promise<Response | null> {
+  if (await requestSession(request, db, userId)) return null;
+  return error('2段階認証の設定は、ブラウザーでログインして行ってください。', 403, 'SESSION_REQUIRED');
+}
+
+export function mfaState(user: Pick<UserRow, 'mfa_secret' | 'mfa_enabled_at'>): MfaState {
+  if (user.mfa_enabled_at) return 'on';
+  return user.mfa_secret ? 'pending' : 'off';
+}
+
+/** Turns two-step verification off for a user: the secret, the recovery codes and any sign-in waiting for a code. */
+export async function clearMfa(db: D1Database, userId: number): Promise<void> {
+  await db
+    .prepare('UPDATE users SET mfa_secret = NULL, mfa_enabled_at = NULL, mfa_recovery_json = NULL, mfa_last_counter = NULL WHERE id = ?')
+    .bind(userId)
+    .run();
+  await db.prepare('DELETE FROM mfa_challenges WHERE user_id = ?').bind(userId).run();
+}
+
+const RECOVERY_CODE_COUNT = 10;
+
+function normalizeRecoveryCode(code: string): string {
+  return code.toLowerCase().replace(/[\s-]/g, '');
+}
+
+function recoveryHashes(user: Pick<UserRow, 'mfa_recovery_json'>): string[] {
+  const hashes: unknown = safeJsonParse(user.mfa_recovery_json, []);
+  return Array.isArray(hashes) ? hashes.filter((h): h is string => typeof h === 'string') : [];
+}
+
+export function recoveryCodesRemaining(user: Pick<UserRow, 'mfa_recovery_json'>): number {
+  return recoveryHashes(user).length;
+}
+
+/** New one-time recovery codes to show the user once, and the JSON of their hashes to store. */
+export async function newRecoveryCodes(): Promise<{ codes: string[]; hashesJson: string }> {
+  const codes = Array.from({ length: RECOVERY_CODE_COUNT }, () => {
+    const hex = randomHex(5);
+    return `${hex.slice(0, 5)}-${hex.slice(5)}`;
+  });
+  const hashes = await Promise.all(codes.map((code) => sha256Hex(normalizeRecoveryCode(code))));
+  return { codes, hashesJson: JSON.stringify(hashes) };
+}
+
+/**
+ * Accepts a TOTP code or an unused recovery code of a user with two-step verification on, and uses it up
+ * so that it is never accepted again. Returns how the code was accepted, or null.
+ */
+export async function useSecondFactor(db: D1Database, user: MfaUser, code: string): Promise<'totp' | 'recovery_code' | null> {
+  if (!user.mfa_secret || !user.mfa_enabled_at || code.length > 64) return null;
+  const counter = await matchTotp(user.mfa_secret, code, Date.now(), user.mfa_last_counter);
+  if (counter !== null) {
+    const res = await db
+      .prepare('UPDATE users SET mfa_last_counter = ? WHERE id = ? AND (mfa_last_counter IS NULL OR mfa_last_counter < ?)')
+      .bind(counter, user.id, counter)
+      .run();
+    return res.meta.changes ? 'totp' : null;
+  }
+  const hash = await sha256Hex(normalizeRecoveryCode(code));
+  const hashes = recoveryHashes(user);
+  if (!hashes.includes(hash)) return null;
+  const res = await db
+    .prepare('UPDATE users SET mfa_recovery_json = ? WHERE id = ? AND mfa_recovery_json = ?')
+    .bind(JSON.stringify(hashes.filter((h) => h !== hash)), user.id, user.mfa_recovery_json)
+    .run();
+  return res.meta.changes ? 'recovery_code' : null;
+}
+
+const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const CHALLENGE_MAX_FAILURES = 5;
+/** Wrong codes one user may enter across all challenges within the window before sign-in pauses. */
+const USER_FAILURE_LIMIT = 10;
+const USER_FAILURE_WINDOW_MS = 15 * 60 * 1000;
+export const MFA_PAUSED_MESSAGE = '確認コードの誤りが続いたため、15分ほど待ってからもう一度ログインしてください。';
+
+export interface MfaChallenge {
+  id: number;
+  user_id: number;
+  failed_attempts: number;
+}
+
+/**
+ * The user has entered too many wrong codes across all their challenges in the last 15 minutes, so
+ * sign-in pauses: opening many challenges first does not buy more guesses.
+ */
+export async function mfaPaused(db: D1Database, userId: number): Promise<boolean> {
+  const windowStart = sqlTime(Date.now() - USER_FAILURE_WINDOW_MS);
+  await db.prepare('DELETE FROM mfa_challenges WHERE created_at <= ?').bind(windowStart).run();
+  const recent = await db
+    .prepare('SELECT COALESCE(SUM(failed_attempts), 0) AS failures FROM mfa_challenges WHERE user_id = ? AND created_at > ?')
+    .bind(userId, windowStart)
+    .first<{ failures: number }>();
+  return (recent?.failures ?? 0) >= USER_FAILURE_LIMIT;
+}
+
+/**
+ * Starts the code step for a user whose password was accepted, and returns the token the client sends
+ * with the code. Returns null while sign-in is paused for too many wrong codes.
+ */
+export async function issueMfaChallenge(db: D1Database, userId: number): Promise<string | null> {
+  if (await mfaPaused(db, userId)) return null;
+  const now = Date.now();
+  const token = randomHex(32);
+  await db
+    .prepare('INSERT INTO mfa_challenges (token_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .bind(await sha256Hex(token), userId, sqlTime(now + CHALLENGE_TTL_MS), sqlTime(now))
+    .run();
+  return token;
+}
+
+export type MfaAttemptReservation =
+  | { ok: true; challenge: MfaChallenge; attemptsLeft: number }
+  | { ok: false; reason: 'invalid' | 'locked' };
+
+/**
+ * Atomically claims one verification attempt on the challenge before checking the code, so
+ * concurrent requests cannot all pass the per-challenge (5) and per-user (10 / 15m) caps together.
+ */
+export async function reserveMfaAttempt(db: D1Database, token: unknown): Promise<MfaAttemptReservation> {
+  if (typeof token !== 'string' || !token) return { ok: false, reason: 'invalid' };
+  const now = Date.now();
+  const nowStr = sqlTime(now);
+  const windowStart = sqlTime(now - USER_FAILURE_WINDOW_MS);
+  const lookup = await db
+    .prepare('SELECT id, user_id, failed_attempts FROM mfa_challenges WHERE token_hash = ? AND expires_at > ?')
+    .bind(await sha256Hex(token), nowStr)
+    .first<MfaChallenge>();
+  if (!lookup) return { ok: false, reason: 'invalid' };
+
+  await db.prepare('DELETE FROM mfa_challenges WHERE created_at <= ?').bind(windowStart).run();
+  const claimed = await db
+    .prepare(
+      `UPDATE mfa_challenges
+          SET failed_attempts = failed_attempts + 1
+        WHERE id = ?
+          AND expires_at > ?
+          AND failed_attempts < ?
+          AND (SELECT COALESCE(SUM(failed_attempts), 0) FROM mfa_challenges WHERE user_id = ? AND created_at > ?) < ?
+        RETURNING id, user_id, failed_attempts`
+    )
+    .bind(lookup.id, nowStr, CHALLENGE_MAX_FAILURES, lookup.user_id, windowStart, USER_FAILURE_LIMIT)
+    .first<MfaChallenge>();
+
+  if (!claimed) {
+    return (await mfaPaused(db, lookup.user_id)) ? { ok: false, reason: 'locked' } : { ok: false, reason: 'invalid' };
+  }
+  return {
+    ok: true,
+    challenge: claimed,
+    attemptsLeft: Math.max(0, CHALLENGE_MAX_FAILURES - claimed.failed_attempts),
+  };
+}
+
+/** Uses a challenge up after a valid code, removing the pre-reserved attempt count. */
+export async function consumeMfaChallenge(db: D1Database, challenge: MfaChallenge): Promise<boolean> {
+  const res = await db.prepare('DELETE FROM mfa_challenges WHERE id = ?').bind(challenge.id).run();
+  return res.meta.changes > 0;
+}

@@ -29,6 +29,8 @@ export interface AppState {
   ssoEnabled: boolean;
   ssoProviderName: string;
   unreadNotifications: number;
+  /** Signups waiting for approval; counted for admins only. */
+  pendingUsers: number;
   projects: ApiData[];
   users: ApiData[];
   currentProject: ApiData | null;
@@ -46,6 +48,7 @@ export const state: AppState = {
   ssoEnabled: false,
   ssoProviderName: 'SSO',
   unreadNotifications: 0,
+  pendingUsers: 0,
   projects: [],
   users: [],
   currentProject: null,
@@ -75,6 +78,21 @@ export const state: AppState = {
     { id: 'warm-orange', name: 'ウォームオレンジ', sidebar: '#d48244', accent: '#b56528' },
   ],
 };
+
+/** The signed-in user administers the space: organization settings, users, teams and every project. */
+export function isSpaceAdmin(): boolean {
+  return state.user?.role === 'admin';
+}
+
+/** The signed-in user may change `project`'s settings, members and integrations. */
+export function canManageProject(project: ApiData | null | undefined): boolean {
+  return project?.my_role === 'admin';
+}
+
+/** The notice a screen shows in place of its content when the signed-in user may not use it. */
+export function forbiddenHtml(message: string): string {
+  return `<div class="card"><div class="empty-state">${esc(message)}</div></div>`;
+}
 
 export async function api(path: string, options: ApiOptions = {}): Promise<ApiData> {
   const opts: RequestInit & { headers: Record<string, string> } = {
@@ -156,20 +174,30 @@ export function openModal(title: string, bodyHtml: string, onMount?: (dlg: HTMLD
   return close;
 }
 
+/** Returns `src` only when it is safe to render/open in the image lightbox. */
+function safeLightboxSrc(src: string | null | undefined): string {
+  const s = String(src || '').trim();
+  if (!s) return '';
+  if (s.startsWith('/') && !s.startsWith('//')) return s;
+  if (/^data:image\/(png|jpe?g|gif|webp|avif);base64,/i.test(s)) return s;
+  return safeHttpUrl(s);
+}
+
 export function openImageLightbox(src: string | null | undefined, title = ''): void {
   const root = document.getElementById('modal-root');
-  if (!root || !src) return;
+  const safeSrc = safeLightboxSrc(src);
+  if (!root || !safeSrc) return;
   root.innerHTML = `
     <dialog class="lightbox-dialog" closedby="any" aria-label="画像プレビュー">
       <div class="lightbox-inner">
         <div class="flex justify-between items-center" style="width:100%;color:#fff;gap:12px;">
           <span class="text-sm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(title || '画像プレビュー')}</span>
           <div class="flex items-center gap-2">
-            <a href="${esc(src)}" target="_blank" rel="noopener" class="btn btn-xs" style="background:#333;color:#fff;border-color:#555;">新しいタブで開く</a>
+            <a href="${esc(safeSrc)}" target="_blank" rel="noopener" class="btn btn-xs" style="background:#333;color:#fff;border-color:#555;">新しいタブで開く</a>
             <button type="button" class="icon-btn" id="lb-close" style="color:#fff;" aria-label="閉じる">${ICONS.close}</button>
           </div>
         </div>
-        <img src="${esc(src)}" alt="${esc(title)}" />
+        <img src="${esc(safeSrc)}" alt="${esc(title)}" />
       </div>
     </dialog>
   `;
@@ -195,6 +223,17 @@ export function esc(str: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/** Returns `url` only when it uses http(s), preventing `javascript:` / `data:` links from API data. */
+export function safeHttpUrl(url: unknown): string {
+  if (typeof url !== 'string' || !url.trim()) return '';
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.toString() : '';
+  } catch {
+    return '';
+  }
 }
 
 function parseSqlDate(str: unknown): dayjs.Dayjs | null {
@@ -263,14 +302,29 @@ export function priorityLabel(priorityId: number): string {
   return priorityId === 2 ? '高' : priorityId === 4 ? '低' : '中';
 }
 
-export function avatarHtml(name: string | null | undefined, color = '#4CAF93', sizeClass = ''): string {
-  const initial = (name || '?').trim().slice(0, 1).toUpperCase();
-  return `<span class="avatar ${sizeClass}" style="background:${esc(color)}" title="${esc(name || '')}">${esc(initial)}</span>`;
+export function safeColor(color: unknown, fallback = '#4CAF93'): string {
+  const s = typeof color === 'string' ? color.trim() : '';
+  return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$/.test(s) ? s : fallback;
 }
 
-/** Copies `text`. The clipboard exists only in a secure context (HTTPS or localhost); elsewhere this does nothing. */
-export function copyText(text: string): void {
-  if (window.isSecureContext) navigator.clipboard.writeText(text);
+export function avatarHtml(name: string | null | undefined, color = '#4CAF93', sizeClass = ''): string {
+  const initial = (name || '?').trim().slice(0, 1).toUpperCase();
+  return `<span class="avatar ${sizeClass}" style="background:${safeColor(color)}" title="${esc(name || '')}">${esc(initial)}</span>`;
+}
+
+/**
+ * Copies `text` and says `done`. The clipboard exists only in a secure context (HTTPS or localhost); elsewhere,
+ * or when the browser refuses the write, it says that nothing was copied.
+ */
+export async function copyText(text: string, done: string): Promise<void> {
+  try {
+    if (!window.isSecureContext) throw new Error('The clipboard needs a secure context');
+    await navigator.clipboard.writeText(text);
+    toast(done);
+  } catch (err) {
+    console.error('Clipboard write failed:', err);
+    toast('コピーできませんでした。HTTPS で開いているか、ブラウザーのクリップボード権限を確認してください。', 'error');
+  }
 }
 
 export function activityVerbParts(type: number): { noun: string; label: string; color: string } {

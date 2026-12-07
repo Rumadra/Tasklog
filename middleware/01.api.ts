@@ -1,14 +1,13 @@
 import { defineMiddleware } from 'void';
-import { authenticateRequest } from '#server/auth.ts';
+import { captureAuditBody, recordApiAudit } from '#server/audit-registry.ts';
+import { resolveRequestGate } from '#server/auth.ts';
 import { apiNotFound } from '#server/context.ts';
 import { error } from '#server/http.ts';
-import { checkIpRestriction } from '#server/ip-guard.ts';
 
+/** The Chrome extension calls the API from its service worker, whose origin is `chrome-extension://<id>`. No web page gets CORS headers. */
 function withExtensionCors(request: Request, response: Response): Response {
   const origin = request.headers.get('Origin') || '';
-  if (!origin.startsWith('chrome-extension://') && !origin.includes('backlog.com') && !origin.includes('backlog.jp')) {
-    return response;
-  }
+  if (!origin.startsWith('chrome-extension://')) return response;
   const headers = new Headers(response.headers);
   headers.set('Access-Control-Allow-Origin', origin);
   headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-API-Key');
@@ -16,15 +15,28 @@ function withExtensionCors(request: Request, response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+/** Over https every cookie the API sets is Secure, so a browser never sends a session or sign-in state over plain http. */
+function withSecureCookies(url: URL, response: Response): Response {
+  const cookies = response.headers.getSetCookie();
+  if (url.protocol !== 'https:' || cookies.length === 0) return response;
+  const headers = new Headers(response.headers);
+  headers.delete('Set-Cookie');
+  for (const cookie of cookies) headers.append('Set-Cookie', /;\s*secure\b/i.test(cookie) ? cookie : `${cookie}; Secure`);
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+
+const MFA_SETUP_ALLOWED = /^\/api\/(auth\/|bootstrap$|users\/me\/mfa(\/|$))/;
+
 function internalError(err: unknown): Response {
   console.error('Tasklog API error:', err);
-  return error((err as Error | undefined)?.message || 'Internal Server Error', 500, 'INTERNAL_ERROR');
+  return error('サーバー内部でエラーが発生しました', 500, 'INTERNAL_ERROR');
 }
 
 export default defineMiddleware(async (c, next) => {
   const request = c.req.raw;
   const url = new URL(request.url);
   if (!url.pathname.startsWith('/api/')) return next();
+  const auditBody = captureAuditBody(c);
 
   if (request.method === 'OPTIONS') {
     return withExtensionCors(request, new Response(null, { status: 204 }));
@@ -32,17 +44,19 @@ export default defineMiddleware(async (c, next) => {
 
   if (url.pathname !== '/api/health') {
     try {
-      // Enforce Organization IP Access Restriction (exempting GitHub inbound webhooks)
-      if (url.pathname !== '/api/webhooks/github') {
-        const ipCheck = await checkIpRestriction(request, c.env);
-        if (!ipCheck.allowed) {
-          return withExtensionCors(
-            request,
-            error(`接続元IPアドレス (${ipCheck.clientIp}) は組織のアクセス制限により許可されていません`, 403, 'IP_NOT_ALLOWED')
-          );
-        }
+      // Enforce Organization IP Access Restriction (exempting GitHub inbound webhooks), auth, and forced-MFA gate in 1 D1 call.
+      const gate = await resolveRequestGate(request, c.env, { checkIp: url.pathname !== '/api/webhooks/github' });
+      if (!gate.ipCheck.allowed) {
+        return withExtensionCors(
+          request,
+          error(`接続元IPアドレス (${gate.ipCheck.clientIp}) は組織のアクセス制限により許可されていません`, 403, 'IP_NOT_ALLOWED')
+        );
       }
-      c.set('currentUser', await authenticateRequest(request, c.env));
+      c.set('currentUser', gate.user);
+      // A password session without the two-step verification the organization requires reaches only sign-in and enrolment.
+      if (gate.user && !MFA_SETUP_ALLOWED.test(url.pathname) && gate.mfaSetupRequired) {
+        return withExtensionCors(request, error('組織の設定により、2段階認証の設定が必要です。', 403, 'MFA_SETUP_REQUIRED'));
+      }
     } catch (err) {
       return withExtensionCors(request, internalError(err));
     }
@@ -56,8 +70,10 @@ export default defineMiddleware(async (c, next) => {
 
   await next();
 
+  await recordApiAudit(c, auditBody);
+
   // A handler that throws surfaces here as `c.error` with a plain-text 500 already in `c.res`.
   const response = c.error ? internalError(c.error) : c.res;
   c.res = undefined;
-  c.res = withExtensionCors(request, response);
+  c.res = withSecureCookies(url, withExtensionCors(request, response));
 });

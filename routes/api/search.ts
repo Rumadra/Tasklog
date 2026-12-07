@@ -2,20 +2,8 @@ import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { ProjectRow } from '#server/types.ts';
-
-interface IssueHit {
-  id: number;
-  issue_key: string;
-  summary: string;
-  due_date: string | null;
-  project_key: string;
-  project_name: string;
-  status_name: string | null;
-  status_color: string | null;
-  issue_type_name: string | null;
-  issue_type_color: string | null;
-}
 
 interface WikiHit {
   id: number;
@@ -27,39 +15,28 @@ interface WikiHit {
 
 type ProjectHit = Pick<ProjectRow, 'id' | 'project_key' | 'name' | 'description' | 'icon_color'>;
 
+/** The Wiki pages and projects a keyword matches, shown under the issue search results. Issues have `/api/search/issues`. */
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
-  const { denied } = requireAuth(c.get('currentUser'));
+  const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
+  const visible = visibleProjects(user, 'p.id');
   const q = String(url.searchParams.get('q') || '').trim();
-  if (!q) return json({ issues: [], wikis: [], projects: [] });
+  if (!q) return json({ wikis: [], projects: [] });
   const like = `%${q}%`;
-  const { results: issues } = await env.DB.prepare(
-    `SELECT i.id, i.issue_key, i.summary, i.due_date, p.project_key, p.name as project_name,
-              st.name as status_name, st.color as status_color,
-              it.name as issue_type_name, it.color as issue_type_color
-       FROM issues i
-       JOIN projects p ON p.id = i.project_id
-       LEFT JOIN statuses st ON st.id = i.status_id
-       LEFT JOIN issue_types it ON it.id = i.issue_type_id
-       WHERE i.issue_key LIKE ? OR i.summary LIKE ? OR i.description LIKE ?
-       ORDER BY i.updated_at DESC LIMIT 30`
-  )
-    .bind(like, like, like)
-    .all<IssueHit>();
   const { results: wikis } = await env.DB.prepare(
     `SELECT w.id, w.name, w.updated_at, p.project_key, p.name as project_name
        FROM wikis w JOIN projects p ON p.id = w.project_id
-       WHERE w.name LIKE ? OR w.content LIKE ?
+       WHERE (w.name LIKE ? OR w.content LIKE ?) AND p.archived = 0 AND ${visible.sql}
        ORDER BY w.updated_at DESC LIMIT 20`
   )
-    .bind(like, like)
+    .bind(like, like, ...visible.params)
     .all<WikiHit>();
   const { results: projects } = await env.DB.prepare(
-    `SELECT id, project_key, name, description, icon_color FROM projects
-       WHERE project_key LIKE ? OR name LIKE ? LIMIT 10`
+    `SELECT p.id, p.project_key, p.name, p.description, p.icon_color FROM projects p
+       WHERE (p.project_key LIKE ? OR p.name LIKE ?) AND p.archived = 0 AND ${visible.sql} LIMIT 10`
   )
-    .bind(like, like)
+    .bind(like, like, ...visible.params)
     .all<ProjectHit>();
-  return json({ issues: issues, wikis: wikis, projects: projects });
+  return json({ wikis, projects });
 });

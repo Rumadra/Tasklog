@@ -4,6 +4,7 @@ import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
+import { projectRole } from '#server/projects.ts';
 import type { IssueCommentRow, IssueRow, OrgSettingsRow } from '#server/types.ts';
 
 type SummarizedIssue = IssueRow & {
@@ -29,11 +30,11 @@ export const POST = defineHandler(async (c) => {
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
        LEFT JOIN users u ON u.id = i.assignee_id
        LEFT JOIN milestones m ON m.id = i.milestone_id
-       WHERE UPPER(i.issue_key) = UPPER(?)`
+       WHERE i.issue_key = UPPER(?)`
   )
     .bind(issueKey)
     .first<SummarizedIssue>();
-  if (!issue) return error('課題が見つかりません', 404);
+  if (!issue || !(await projectRole(env.DB, user, issue.project_id))) return error('課題が見つかりません', 404);
 
   const { results: comments } = await env.DB.prepare(
     `SELECT cm.content, cm.created_at, u.name as user_name

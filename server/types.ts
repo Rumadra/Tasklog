@@ -2,12 +2,10 @@ import type { CloudBindings } from 'void';
 
 declare global {
   interface VoidGeneratedEnvBindings {
-    APP_URL?: string;
-    EMAIL_FROM?: string;
-    ALLOW_SIGNUP?: string;
     WORKERS_AI_MODEL?: string;
-    EMAIL?: EmailServiceBinding;
     AI_SEARCH?: AiSearchBinding;
+    /** The Cloudflare Email binding `void deploy` adds once `email.from` is set. Read only to name the transport. */
+    SEND_EMAIL?: SendEmail;
   }
 }
 
@@ -19,10 +17,6 @@ declare module 'void' {
 
 export type Env = CloudBindings;
 
-export interface EmailServiceBinding {
-  send(message: { from: { email: string; name?: string }; to: { email: string }[]; subject: string; text: string }): Promise<unknown>;
-}
-
 export interface AiSearchBinding {
   // The AI Search response shape differs between API versions, so callers probe it at runtime.
   search(input: Record<string, unknown>): Promise<any>;
@@ -33,14 +27,18 @@ export type RequestBody = Record<string, any>;
 
 export type UserRole = 'admin' | 'member' | 'guest';
 
+/**
+ * Only `active` accounts sign in. A self-registered account is `pending` until an admin approves it;
+ * an account an import added is `invited` until its owner sets a password through an invite link.
+ */
+export type UserStatus = 'active' | 'pending' | 'invited' | 'suspended';
+
 // Row types mirror db/migrations/*.sql. Columns without NOT NULL are nullable.
 
 export interface SpaceSettingsRow {
   id: number;
   space_name: string;
-  space_key: string;
   theme: string;
-  default_lang: string;
   allow_signup: number;
   github_default_token: string | null;
   updated_at: string;
@@ -53,19 +51,37 @@ export interface UserRow {
   name: string;
   password_hash: string;
   role: UserRole;
+  status: UserStatus;
+  invite_token_hash: string | null;
+  invite_expires_at: string | null;
   avatar_color: string;
   avatar_url: string | null;
-  api_key: string | null;
   email_notifications: number;
   created_at: string;
   updated_at: string;
+  /** Base32 TOTP secret; set while two-step verification is pending or on. */
+  mfa_secret: string | null;
+  /** Set once the first code confirmed the secret: two-step verification is on. */
+  mfa_enabled_at: string | null;
+  /** JSON array of SHA-256 hashes of the unused recovery codes. */
+  mfa_recovery_json: string | null;
+  /** The last accepted TOTP time step; a code for it or an earlier step is refused. */
+  mfa_last_counter: number | null;
 }
 
 /** The user columns loaded for every authenticated request. */
-export type AuthUser = Pick<
-  UserRow,
-  'id' | 'user_id' | 'email' | 'name' | 'role' | 'avatar_color' | 'avatar_url' | 'api_key' | 'created_at'
->;
+export type AuthUser = Pick<UserRow, 'id' | 'user_id' | 'email' | 'name' | 'role' | 'avatar_color' | 'avatar_url' | 'created_at'>;
+
+/** A personal API key. Times are UTC 'YYYY-MM-DD HH:MM:SS'; a null `expires_at` never expires. */
+export interface ApiKeyRow {
+  id: number;
+  user_id: number;
+  api_key: string;
+  memo: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+}
 
 export interface SessionRow {
   id: number;
@@ -73,6 +89,8 @@ export interface SessionRow {
   user_id: number;
   expires_at: string;
   created_at: string;
+  /** SSO sessions are exempt from the organization's two-step requirement. */
+  auth_method: 'password' | 'sso';
 }
 
 export interface ProjectRow {
@@ -185,7 +203,6 @@ export interface IssueCommentRow {
 export interface IssueWatcherRow {
   issue_id: number;
   user_id: number;
-  note: string | null;
   created_at: string;
 }
 
@@ -246,6 +263,8 @@ export interface GithubRepoRow {
   webhook_secret: string | null;
   default_branch: string | null;
   auto_close_issues: number;
+  /** 1 when a space administrator made the link, so it may use the space-wide token and the deployment-wide webhook secret. */
+  space_credentials: number;
   created_at: string;
 }
 
@@ -306,23 +325,22 @@ export interface RecentlyViewedRow {
   viewed_at: string;
 }
 
+/** The AI backend: Workers AI through the `AI` binding, or an OpenAI-compatible Chat Completions endpoint. */
+export type AiProvider = 'cloudflare' | 'openai';
+
 export interface OrgSettingsRow {
   id: number;
-  org_name: string;
-  org_domain: string;
-  industry: string | null;
-  timezone: string;
   ip_restriction_enabled: number;
   allowed_ips_json: string | null;
   session_timeout_days: number;
   password_min_length: number;
   require_mfa: number;
   sso_enabled: number;
-  sso_protocol: string;
   sso_provider_name: string | null;
-  sso_entity_id: string | null;
+  /** OpenID Connect issuer identifier, which the ID token's `iss` claim must equal. */
+  sso_issuer: string | null;
+  /** OpenID Connect authorization endpoint. */
   sso_login_url: string | null;
-  sso_certificate: string | null;
   sso_enforce: number;
   scim_enabled: number;
   scim_token_hash: string | null;
@@ -330,15 +348,15 @@ export interface OrgSettingsRow {
   email_restrict_content: number;
   email_hide_issue_body: number;
   email_hide_comment_body: number;
-  email_hide_attachments: number;
   email_allowed_domains_json: string | null;
   ai_enabled: number;
-  ai_provider: string;
+  ai_provider: AiProvider;
   ai_api_url: string | null;
   ai_api_key: string | null;
   ai_model: string | null;
   email_provider: string;
   resend_api_key: string | null;
+  resend_from: string;
   sso_client_id: string | null;
   sso_client_secret: string | null;
   sso_token_url: string | null;
@@ -356,6 +374,8 @@ export interface AuditLogRow {
   target: string | null;
   details_json: string | null;
   ip_address: string | null;
+  user_agent: string;
+  location: string;
   created_at: string;
 }
 
@@ -395,7 +415,6 @@ export interface DocumentRow {
   title: string;
   content: string | null;
   icon: string | null;
-  display_order: number;
   created_by: number | null;
   updated_by: number | null;
   created_at: string;

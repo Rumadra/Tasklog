@@ -11,7 +11,9 @@ describe('AI endpoints without an AI backend', () => {
   it('answer 503 AI_NOT_CONFIGURED instead of a made-up reply', async () => {
     const { DB, sqlite } = createMemoryDb();
     await seedDemoDataIfEmpty({ DB });
-    const admin = sqlite.prepare("SELECT api_key FROM users WHERE user_id = 'admin'").get() as { api_key: string };
+    const admin = sqlite.prepare("SELECT k.api_key FROM api_keys k JOIN users u ON u.id = k.user_id WHERE u.user_id = 'admin'").get() as {
+      api_key: string;
+    };
     const app = createRouteApp({ DB } as unknown as Env, { '/api/ai/chat': chatRoute, '/api/ai/review': reviewRoute });
     const asAdmin = { 'X-API-Key': admin.api_key };
 

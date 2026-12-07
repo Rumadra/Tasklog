@@ -2,6 +2,7 @@ import {
   api,
   state,
   esc,
+  safeColor,
   toast,
   navigate,
   ICONS,
@@ -13,6 +14,8 @@ import {
   type ApiError,
 } from '../api.ts';
 
+const PAGE_SIZE = 500;
+
 export async function renderBoard(container: HTMLElement, projectKey: string) {
   const meta = state.projectMeta;
   const filter: Record<string, string> = { issueTypeId: '', categoryId: '', milestoneId: '', assigneeId: '' };
@@ -20,11 +23,18 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
   let draggedIssueKey: string | null = null;
 
   async function load() {
-    const q = new URLSearchParams({ limit: '250' });
+    const q = new URLSearchParams({ limit: String(PAGE_SIZE) });
     Object.entries(filter).forEach(([k, v]) => {
       if (v) q.set(k, v);
     });
-    const data = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues?${q.toString()}`);
+    // Every matching issue gets a card, so the list is read page by page until its total.
+    const data: { issues: ApiData[] } = { issues: [] };
+    for (let total = Infinity; data.issues.length < total;) {
+      q.set('offset', String(data.issues.length));
+      const page = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues?${q.toString()}`);
+      data.issues.push(...page.issues);
+      total = page.issues.length === 0 ? data.issues.length : page.total;
+    }
 
     const byStatus: Partial<Record<string, ApiData[]>> = {};
     for (const s of meta.statuses) byStatus[s.id] = [];
@@ -37,7 +47,6 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
           <h2 class="bl-section-h2">ボード</h2>
           <button type="button" class="btn-pill" id="board-toggle-filter">${ICONS.filterPlus} ${filterVisible ? 'フィルタを隠す' : 'フィルタを表示'}</button>
         </div>
-        <button type="button" class="btn-pill" id="board-save-filter">${ICONS.filterPlus} 検索条件を保存</button>
       </div>
 
       <div class="board-filter-grid mb-3" style="${filterVisible ? '' : 'display:none;'}">
@@ -82,7 +91,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
               <div class="board-col" data-status-id="${s.id}">
                 <div class="board-col-header">
                   <div class="flex items-center gap-2">
-                    <span class="status-dot" style="background:${esc(s.color)}"></span>
+                    <span class="status-dot" style="background:${safeColor(s.color, '#4488C5')}"></span>
                     <span>${esc(s.name)}</span>
                     <span class="board-count-pill">${cards.length}</span>
                   </div>
@@ -103,8 +112,8 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                         <div class="board-card" draggable="true" data-issue-key="${esc(i.issue_key)}">
                           <div class="flex justify-between items-center" style="margin-bottom:6px;">
                             <div class="flex items-center gap-2">
-                              <span class="pill pill-type-board" style="background:${esc(i.issue_type_color || '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
-                              <span style="font-size:12px;font-weight:400;color:#00836b;">${esc(i.issue_key)}</span>
+                              <span class="pill pill-type-board" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+                              <span style="font-size:12px;font-weight:400;color:var(--link);">${esc(i.issue_key)}</span>
                             </div>
                           </div>
                           <div style="font-size:13px;color:#222;margin-bottom:8px;line-height:1.45;">${esc(i.summary)}</div>
@@ -133,13 +142,6 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       filterVisible = !filterVisible;
       load();
     };
-    container.querySelector<HTMLElement>('#board-save-filter')!.onclick = async () => {
-      const name = prompt('保存するフィルタ名を入力してください');
-      if (!name) return;
-      await api('/api/filters', { method: 'POST', body: { name, project_id: meta.project.id, query: filter } });
-      toast(`フィルタ「${name}」を保存しました`);
-    };
-
     container.querySelector<HTMLElement>('#b-type')!.onchange = (e: Event) => {
       filter.issueTypeId = (e.target as HTMLSelectElement).value;
       load();
@@ -201,7 +203,10 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
         card.classList.add('dragging');
         e.dataTransfer!.effectAllowed = 'move';
       };
-      card.ondragend = () => card.classList.remove('dragging');
+      card.ondragend = () => {
+        card.classList.remove('dragging');
+        draggedIssueKey = null;
+      };
     });
 
     container.querySelectorAll<HTMLElement>('[data-drop-status]').forEach((zone) => {
@@ -213,14 +218,16 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
       zone.ondrop = async (e: DragEvent) => {
         e.preventDefault();
         zone.classList.remove('drag-over');
+        const key = draggedIssueKey;
+        draggedIssueKey = null;
         const nextStatusId = Number(zone.dataset.dropStatus);
-        if (!draggedIssueKey || !nextStatusId) return;
+        if (!key || !nextStatusId) return;
         try {
-          await api(`/api/issues/${encodeURIComponent(draggedIssueKey)}`, {
+          await api(`/api/issues/${encodeURIComponent(key)}`, {
             method: 'PATCH',
             body: { status_id: nextStatusId },
           });
-          toast(`${draggedIssueKey} の状態を更新しました`);
+          toast(`${key} の状態を更新しました`);
           load();
         } catch (err) {
           toast((err as ApiError).message, 'error');

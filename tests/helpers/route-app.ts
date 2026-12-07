@@ -25,7 +25,7 @@ export interface RouteApp {
  * URL pattern their file path maps to (`routes/api/issues/[key]/comments/index.ts` is
  * `/api/issues/:key/comments`).
  */
-export function createRouteApp(env: Env, routes: Record<string, RouteModule>): RouteApp {
+export function createRouteApp(env: Env, routes: Record<string, RouteModule>, { origin = 'http://localhost:8787' } = {}): RouteApp {
   const app = new Hono();
   app.use(apiMiddleware as unknown as MiddlewareHandler);
   for (const [pattern, module] of Object.entries(routes)) {
@@ -42,10 +42,10 @@ export function createRouteApp(env: Env, routes: Record<string, RouteModule>): R
       const headers = { ...options.headers };
       let body: string | undefined;
       if (options.body !== undefined) {
-        headers['Content-Type'] = 'application/json';
+        headers['Content-Type'] ??= 'application/json';
         body = JSON.stringify(options.body);
       }
-      const res = await app.request(`http://localhost:8787${path}`, { method: options.method ?? 'GET', headers, body }, env, executionCtx);
+      const res = await app.request(`${origin}${path}`, { method: options.method ?? 'GET', headers, body }, env, executionCtx);
       await background.flush();
       const isJson = (res.headers.get('Content-Type') ?? '').includes('application/json');
       return { status: res.status, headers: res.headers, data: isJson ? await res.json() : await res.text() };

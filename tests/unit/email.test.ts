@@ -1,44 +1,44 @@
-import { describe, it } from 'bun:test';
+import { afterEach, beforeEach, describe, it } from 'bun:test';
 import assert from 'node:assert/strict';
-import { createInboundTestHarness } from 'void/email/testing';
+import { createEmailTestHarness, createInboundTestHarness } from 'void/email/testing';
+import type { EmailTestHarness } from 'void/email/testing';
 import { seedDemoDataIfEmpty } from '../../db/seed.ts';
 import inboundHandler from '../../email/_default.ts';
+import issuesPlusHandler from '../../email/issues+[project].ts';
 import * as commentsRoute from '../../routes/api/issues/[key]/comments/index.ts';
 import * as emailTestRoute from '../../routes/api/org/email-test.ts';
 import * as orgRoute from '../../routes/api/org/index.ts';
 import { notifyUsersAndEmail } from '../../server/db.ts';
 import { sendNotificationEmail } from '../../server/email.ts';
-import type { Env, EmailServiceBinding } from '../../server/types.ts';
+import type { Env } from '../../server/types.ts';
 import { createBackgroundContext, createMemoryDb } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
 
-type SentEmail = Parameters<EmailServiceBinding['send']>[0];
+const ORIGIN = 'https://tasklog.example.net';
 
 async function seededEnv() {
   const { DB, sqlite } = createMemoryDb();
   await seedDemoDataIfEmpty({ DB });
-  const sent: SentEmail[] = [];
-  const env = {
-    DB,
-    APP_URL: 'http://localhost:8787',
-    EMAIL: {
-      async send(message: SentEmail) {
-        sent.push(message);
-      },
-    },
-  } as unknown as Env;
-  return { env, sqlite, sent };
+  return { env: { DB } as unknown as Env, sqlite };
 }
 
 describe('notification emails', () => {
+  let inbox: EmailTestHarness;
+  beforeEach(() => {
+    inbox = createEmailTestHarness();
+  });
+  afterEach(() => inbox.dispose());
+
   it('emails a user mentioned in a comment and reports the provider from the test-mail endpoint', async () => {
-    const { env, sqlite, sent } = await seededEnv();
-    const admin = sqlite.prepare("SELECT api_key FROM users WHERE user_id = 'admin'").get() as { api_key: string };
-    const app = createRouteApp(env, {
-      '/api/org': orgRoute,
-      '/api/org/email-test': emailTestRoute,
-      '/api/issues/:key/comments': commentsRoute,
-    });
+    const { env, sqlite } = await seededEnv();
+    const admin = sqlite.prepare("SELECT k.api_key FROM api_keys k JOIN users u ON u.id = k.user_id WHERE u.user_id = 'admin'").get() as {
+      api_key: string;
+    };
+    const app = createRouteApp(
+      env,
+      { '/api/org': orgRoute, '/api/org/email-test': emailTestRoute, '/api/issues/:key/comments': commentsRoute },
+      { origin: ORIGIN }
+    );
     const asAdmin = { 'X-API-Key': admin.api_key };
 
     const settings = await app.request('/api/org', {
@@ -54,19 +54,27 @@ describe('notification emails', () => {
       body: { content: '@sato メール通知テストコメントです' },
     });
     assert.equal(comment.status, 200);
-    assert.ok(sent.some((mail) => mail.to[0].email === 'sato@tasklog.example' && mail.text.includes('メール通知テストコメント')));
+    const mention = inbox.messages.find((mail) => mail.to[0].email === 'sato@tasklog.example')!;
+    assert.equal(mention.subject, '[Tasklog] TASK-1 Cloudflare D1スキーマ設計とマイグレーション整備');
+    assert.ok(mention.text!.startsWith('山田 太郎 さんが TASK-1 であなたにメンションしました。'));
+    assert.ok(mention.text!.includes('コメント:\n@sato メール通知テストコメントです'));
+    assert.ok(mention.text!.endsWith(`課題を開く: ${ORIGIN}/view/TASK-1`));
 
     const testMail = await app.request('/api/org/email-test', { method: 'POST', headers: asAdmin, body: { to: 'admin@tasklog.example' } });
     assert.equal(testMail.status, 200);
-    assert.equal(testMail.data.provider, 'cloudflare-email');
-    assert.equal(sent.at(-1)?.to[0].email, 'admin@tasklog.example');
+    assert.equal(testMail.data.provider, 'dev-inbox');
+    assert.equal(testMail.data.message, 'admin@tasklog.example 宛てのメールを開発サーバーのローカル受信箱に保存しました。');
+    const sentTest = inbox.messages.at(-1)!;
+    assert.equal(sentTest.to[0].email, 'admin@tasklog.example');
+    assert.equal(sentTest.subject, '[Tasklog] テストメール');
+    assert.ok(sentTest.text!.includes(`Tasklog を開く: ${ORIGIN}/`));
 
     const anonymous = await app.request('/api/org/email-test', { method: 'POST', body: { to: 'admin@tasklog.example' } });
     assert.equal(anonymous.status, 401);
   });
 
   it('hides issue and comment content by default and shows it once the organization allows it', async () => {
-    const { env, sqlite, sent } = await seededEnv();
+    const { env, sqlite } = await seededEnv();
     const ctx = createBackgroundContext();
     const sato = sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number };
     const admin = sqlite.prepare("SELECT id, name FROM users WHERE user_id = 'admin'").get() as { id: number; name: string };
@@ -74,50 +82,73 @@ describe('notification emails', () => {
       notifyUsersAndEmail(env, ctx, {
         userIds: [sato.id, admin.id],
         sender: admin,
+        origin: ORIGIN,
         issueKey: 'TASK-1',
         summary: 'D1スキーマ設計',
         commentText: '@sato メール通知テストコメントです',
-        reason: 'mention',
+        changes: [{ field: 'status_id', label: '状態', old: '未対応', new: '処理中' }],
+        reason: 'comment',
+        mentionedIds: [sato.id],
       });
 
     const restricted = await notify();
-    assert.deepEqual(restricted, [{ userId: sato.id, sent: true, provider: 'cloudflare-email' }]);
-    assert.equal(sent.length, 1);
-    assert.equal(sent[0].to[0].email, 'sato@tasklog.example');
-    assert.equal(sent[0].from.email, 'noreply@tasklog.example.com');
-    assert.ok(!sent[0].text.includes('メール通知テストコメント'));
-    assert.ok(!sent[0].subject.includes('D1スキーマ設計'));
-    assert.ok(sent[0].text.includes('http://localhost:8787/view/TASK-1'));
+    assert.deepEqual(restricted, [{ userId: sato.id, sent: true, provider: 'dev-inbox' }]);
+    assert.equal(inbox.messages.length, 1);
+    assert.equal(inbox.messages[0].to[0].email, 'sato@tasklog.example');
+    assert.equal(inbox.messages[0].from.email, 'noreply@tasklog.localhost');
+    assert.equal(inbox.messages[0].subject, '[Tasklog] TASK-1 あなたにメンションしました');
+    assert.equal(
+      inbox.messages[0].text,
+      [
+        '山田 太郎 さんが TASK-1 であなたにメンションしました。',
+        '（メールセキュリティ設定により、課題の内容は記載していません）',
+        `課題を開く: ${ORIGIN}/view/TASK-1`,
+      ].join('\n\n')
+    );
 
     sqlite.exec('UPDATE org_settings SET email_restrict_content = 0, email_hide_issue_body = 0, email_hide_comment_body = 0 WHERE id = 1');
     await notify();
-    assert.equal(sent.length, 2);
-    assert.ok(sent[1].text.includes('メール通知テストコメント'));
-    assert.equal(sent[1].subject, '[Tasklog] TASK-1 D1スキーマ設計');
+    assert.equal(inbox.messages.length, 2);
+    assert.equal(inbox.messages[1].subject, '[Tasklog] TASK-1 D1スキーマ設計');
+    assert.equal(
+      inbox.messages[1].text,
+      [
+        '山田 太郎 さんが TASK-1 であなたにメンションしました。',
+        '件名: D1スキーマ設計',
+        '変更内容:\n状態: 未対応 → 処理中',
+        'コメント:\n@sato メール通知テストコメントです',
+        `課題を開く: ${ORIGIN}/view/TASK-1`,
+      ].join('\n\n')
+    );
 
-    const notifications = sqlite.prepare('SELECT COUNT(*) AS c FROM notifications WHERE user_id = ?').get(sato.id) as { c: number };
-    assert.equal(notifications.c, 2);
+    const notifications = sqlite.prepare("SELECT reason FROM notifications WHERE user_id = ? AND reason = 'mention'").all(sato.id);
+    assert.equal(notifications.length, 2);
   });
 
   it('skips recipients who opted out or whose domain is not allowed, and reports a missing provider', async () => {
-    const { env, sqlite, sent } = await seededEnv();
+    const { env, sqlite } = await seededEnv();
     sqlite.exec('UPDATE org_settings SET email_allowed_domains_json = \'["example.org"]\' WHERE id = 1');
-    assert.deepEqual(await sendNotificationEmail(env, env.DB, { toEmail: 'sato@tasklog.example', issueKey: 'TASK-1' }), {
+    assert.deepEqual(await sendNotificationEmail(env, env.DB, { toEmail: 'sato@tasklog.example', origin: ORIGIN, issueKey: 'TASK-1' }), {
       skipped: true,
       reason: 'domain_blocked',
+      detail: '宛先ドメイン tasklog.example は組織設定の「メールを送信してよい宛先ドメイン」にないため送信しませんでした。',
     });
     sqlite.exec("UPDATE org_settings SET email_allowed_domains_json = '[]' WHERE id = 1");
 
     sqlite.exec("UPDATE users SET email_notifications = 0 WHERE user_id = 'sato'");
     const sato = sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number };
-    assert.deepEqual(await notifyUsersAndEmail(env, null, { userIds: [sato.id], issueKey: 'TASK-1' }), []);
-    assert.equal(sent.length, 0);
+    assert.deepEqual(await notifyUsersAndEmail(env, null, { userIds: [sato.id], origin: ORIGIN, issueKey: 'TASK-1' }), []);
+    assert.equal(inbox.messages.length, 0);
 
-    const withoutProvider = { DB: env.DB } as unknown as Env;
-    assert.deepEqual(await sendNotificationEmail(withoutProvider, env.DB, { toEmail: 'sato@tasklog.example', issueKey: 'TASK-1' }), {
-      skipped: true,
-      reason: 'no_provider_configured',
+    inbox.dispose();
+    const withoutProvider = await sendNotificationEmail(env, env.DB, {
+      toEmail: 'sato@tasklog.example',
+      origin: ORIGIN,
+      issueKey: 'TASK-1',
     });
+    assert.ok('skipped' in withoutProvider);
+    assert.equal(withoutProvider.reason, 'no_provider_configured');
+    assert.ok(withoutProvider.detail.startsWith('メール送信が設定されていません。void.config.ts に email: { from: '));
   });
 });
 
@@ -138,8 +169,7 @@ describe('inbound email', () => {
     const issue = sqlite.prepare("SELECT * FROM issues WHERE issue_key = 'TASK-9'").get() as Record<string, unknown>;
     assert.equal(issue.summary, 'メールからの新規問い合わせ');
     assert.equal(issue.priority_id, 3);
-    assert.ok(String(issue.description).startsWith('送信元: sato@tasklog.example\n\n'));
-    assert.ok(String(issue.description).includes('Please check the login screen.'));
+    assert.equal(issue.description, '送信元: sato@tasklog.example\n\nPlease check the login screen.');
     const sato = sqlite.prepare("SELECT id FROM users WHERE user_id = 'sato'").get() as { id: number };
     assert.equal(issue.created_by, sato.id);
     const pack = sqlite.prepare("SELECT issue_seq FROM projects WHERE project_key = 'TASK'").get() as { issue_seq: number };
@@ -151,10 +181,130 @@ describe('inbound email', () => {
     assert.equal(activity.type, 1);
     assert.equal(JSON.parse(activity.content_json).issue_key, 'TASK-9');
 
-    await harness.deliver({ from: 'someone@else.example', to: 'issues+web@tasklog.example.com', subject: 'Plus addressing', text: 'body' });
+    await harness.deliver({ from: 'sato@tasklog.example', to: 'issues+web@tasklog.example.com', subject: 'Plus addressing', text: 'body' });
     const web = sqlite.prepare("SELECT summary, created_by FROM issues WHERE issue_key = 'WEB-4'").get() as Record<string, unknown>;
     assert.equal(web.summary, 'Plus addressing');
-    assert.equal(web.created_by, null);
+    assert.equal(web.created_by, sato.id);
+    assert.deepEqual(harness.rejects, []);
+  });
+
+  it('turns away a stranger, a user outside the project and a deactivated user, and changes nothing', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const count = (table: string) => (sqlite.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+    const before = [count('issues'), count('issue_comments'), count('activities')];
+    const refusal = 'Tasklog takes mail for a project only from the registered address of one of its members.';
+
+    await harness.deliver({ from: 'someone@else.example', to: 'TASK@tasklog.example.com', subject: 'New issue', text: 'x' });
+    await harness.deliver({ from: 'someone@else.example', to: 'TASK@tasklog.example.com', subject: 'Re: [TASK-1]', text: 'x' });
+    await harness.deliver({ from: 'suzuki@tasklog.example', to: 'WEB@tasklog.example.com', subject: 'Not my project', text: 'x' });
+    sqlite.exec("UPDATE users SET status = 'pending' WHERE user_id = 'tanaka'");
+    await harness.deliver({ from: 'tanaka@tasklog.example', to: 'TASK@tasklog.example.com', subject: 'Deactivated', text: 'x' });
+    await harness.deliver({ from: 'sato@tasklog.example', to: 'nope@tasklog.example.com', subject: 'Hello', text: 'x' });
+
+    assert.deepEqual(harness.rejects, [refusal, refusal, refusal, refusal, refusal]);
+    assert.deepEqual([count('issues'), count('issue_comments'), count('activities')], before);
+  });
+
+  it('comments only on an issue of the addressed project, and lets a space admin write to any project', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const commentsOn = (key: string) =>
+      (
+        sqlite
+          .prepare('SELECT COUNT(*) AS c FROM issue_comments WHERE issue_id = (SELECT id FROM issues WHERE issue_key = ?)')
+          .get(key) as {
+          c: number;
+        }
+      ).c;
+    const packBefore = commentsOn('TASK-1');
+    const webBefore = commentsOn('WEB-1');
+
+    await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'WEB@tasklog.example.com',
+      subject: 'Re: [TASK-1] wrong address',
+      text: 'x',
+    });
+    assert.equal(commentsOn('TASK-1'), packBefore);
+    const filed = sqlite.prepare("SELECT summary FROM issues WHERE issue_key = 'WEB-4'").get() as { summary: string };
+    assert.equal(filed.summary, 'Re: [TASK-1] wrong address');
+
+    sqlite.exec("DELETE FROM project_members WHERE user_id = (SELECT id FROM users WHERE user_id = 'admin')");
+    await harness.deliver({
+      from: 'admin@tasklog.example',
+      to: 'WEB@tasklog.example.com',
+      subject: 'Re: [WEB-1] from the admin',
+      text: 'x',
+    });
+    assert.equal(commentsOn('WEB-1'), webBefore + 1);
+    assert.deepEqual(harness.rejects, []);
+  });
+
+  it('stores a Japanese body and the text part of a multipart message as readable text', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
+    const description = () =>
+      (sqlite.prepare('SELECT description FROM issues ORDER BY id DESC LIMIT 1').get() as { description: string }).description;
+
+    await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'TASK@tasklog.example.com',
+      subject: 'ログインできない',
+      text: 'ログイン画面が表示されません。\n確認をお願いします。',
+    });
+    assert.equal(description(), '送信元: sato@tasklog.example\n\nログイン画面が表示されません。\n確認をお願いします。');
+
+    await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'TASK@tasklog.example.com',
+      subject: 'HTML メール',
+      text: 'テキスト本文です',
+      html: '<p>HTML本文です</p>',
+    });
+    assert.equal(description(), '送信元: sato@tasklog.example\n\nテキスト本文です');
+
+    await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'TASK@tasklog.example.com',
+      subject: 'HTML だけ',
+      html: '<p>一行目</p><p>二行目 &amp; 三</p>',
+    });
+    assert.equal(description(), '送信元: sato@tasklog.example\n\n一行目\n二行目 & 三');
+  });
+
+  it('takes issues+<PROJECT_KEY>@ on its own handler, the address a mail subdomain receives', async () => {
+    const { env, sqlite } = await seededEnv();
+    const harness = createInboundTestHarness({
+      routes: { 'issues+[project]': issuesPlusHandler, _default: inboundHandler },
+      env,
+      slug: null,
+    });
+    const result = await harness.deliver({
+      from: 'sato@tasklog.example',
+      to: 'issues+task@mail.tasklog.example.com',
+      subject: '件名',
+      text: '本文',
+    });
+    assert.equal(result.handler, 'issues+[project]');
+    assert.deepEqual(result.params, { project: 'task' });
+    const issue = sqlite.prepare("SELECT summary, description FROM issues WHERE issue_key = 'TASK-9'").get() as Record<string, unknown>;
+    assert.deepEqual({ ...issue }, { summary: '件名', description: '送信元: sato@tasklog.example\n\n本文' });
+
+    const platform = createInboundTestHarness({
+      routes: { 'issues+[project]': issuesPlusHandler, _default: inboundHandler },
+      env,
+      slug: 'tasklog',
+    });
+    const relayed = await platform.deliver({
+      from: 'sato@tasklog.example',
+      to: 'tasklog+issues+web@mail.void.example',
+      subject: '共有ドメイン経由',
+      text: '本文',
+    });
+    assert.equal(relayed.handler, 'issues+[project]');
+    const web = sqlite.prepare("SELECT summary FROM issues WHERE issue_key = 'WEB-4'").get() as { summary: string };
+    assert.equal(web.summary, '共有ドメイン経由');
   });
 
   it('appends a comment when the subject references an existing issue key', async () => {
@@ -173,21 +323,12 @@ describe('inbound email', () => {
       from: 'Sato@Tasklog.example',
       to: 'TASK@tasklog.example.com',
       subject: 'Re: [TASK-1] progress',
-      text: 'Adding a comment by replying to the mail.',
+      text: 'メールへの返信でコメントします。',
     });
 
     assert.equal(comments(), before + 1);
     const comment = sqlite.prepare('SELECT content FROM issue_comments ORDER BY id DESC LIMIT 1').get() as { content: string };
-    assert.ok(comment.content.startsWith('メール返信 (sato@tasklog.example):\n\n'));
-    assert.ok(comment.content.includes('Adding a comment by replying to the mail.'));
+    assert.equal(comment.content, 'メール返信 (sato@tasklog.example):\n\nメールへの返信でコメントします。');
     assert.equal((sqlite.prepare('SELECT COUNT(*) AS c FROM issues').get() as { c: number }).c, issuesBefore);
-  });
-
-  it('ignores mail for an unknown project', async () => {
-    const { env, sqlite } = await seededEnv();
-    const harness = createInboundTestHarness({ routes: { _default: inboundHandler }, env, slug: null });
-    const before = (sqlite.prepare('SELECT COUNT(*) AS c FROM issues').get() as { c: number }).c;
-    await harness.deliver({ from: 'sato@tasklog.example', to: 'nope@tasklog.example.com', subject: 'Hello', text: 'x' });
-    assert.equal((sqlite.prepare('SELECT COUNT(*) AS c FROM issues').get() as { c: number }).c, before);
   });
 });

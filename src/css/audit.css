@@ -1,0 +1,73 @@
+.audit-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 12px;
+  margin-bottom: 14px;
+}
+.audit-filter {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #222;
+}
+.audit-filter .form-control {
+  width: 180px;
+}
+.audit-filter-range {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.audit-filter-range .form-control {
+  width: 150px;
+}
+.audit-filter-keyword .form-control {
+  width: 240px;
+}
+.audit-filter-actions {
+  display: flex;
+  gap: 6px;
+}
+.audit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 10px 0;
+}
+.audit-pager-gap {
+  padding: 0 2px;
+  color: #888;
+}
+.audit-table-wrap {
+  overflow-x: auto;
+}
+.audit-table td {
+  vertical-align: top;
+}
+.audit-table .audit-col-time {
+  width: 150px;
+  white-space: nowrap;
+}
+.audit-table .audit-col-category {
+  white-space: nowrap;
+}
+.audit-table .audit-col-browser {
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.audit-category {
+  height: 22px;
+  min-width: 72px;
+  padding: 0 10px;
+  border-radius: 11px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 22px;
+  background: #5e7cb2;
+}

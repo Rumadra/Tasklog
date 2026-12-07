@@ -4,6 +4,7 @@ import { apiContext } from '#server/context.ts';
 import { buildActivityTypeClause } from '#server/dashboard.ts';
 import type { ActivityFeedRow } from '#server/dashboard.ts';
 import { json, safeJsonParse } from '#server/http.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { IssueRow, ProjectRow } from '#server/types.ts';
 
 type DashboardProject = ProjectRow & { pinned: number | null };
@@ -17,7 +18,6 @@ type MyIssueItem = Pick<IssueRow, 'id' | 'issue_key' | 'summary' | 'priority_id'
   issue_type_name: string | null;
   issue_type_color: string | null;
 };
-type DueCounts = { due4days: number | null; dueToday: number | null; overdue: number | null };
 
 function addDaysYmd(baseYmd: string, days: number): string {
   const [y, m, d] = baseYmd.split('-').map(Number);
@@ -25,16 +25,36 @@ function addDaysYmd(baseYmd: string, days: number): string {
   return dt.toISOString().slice(0, 10);
 }
 
+type PillDueRow = {
+  c: number;
+  due4days?: number | null;
+  dueToday?: number | null;
+  overdue?: number | null;
+};
+
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
 
-  const myFilter = url.searchParams.get('myFilter') || 'assigned'; // assigned | created | watching
+  const rawMyFilter = url.searchParams.get('myFilter') || 'assigned';
+  const myFilter = rawMyFilter === 'created' || rawMyFilter === 'watching' ? rawMyFilter : 'assigned';
   const dueFilter = url.searchParams.get('dueFilter') || 'all'; // all | 4days | today | overdue
   const activityFilter = url.searchParams.get('activityFilter') || 'all';
 
-  const projectsRes = await env.DB.prepare(
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const plus4Str = addDaysYmd(todayStr, 4);
+  const visibleIssue = visibleProjects(user, 'i.project_id');
+  const visibleAct = visibleProjects(user, 'a.project_id');
+  const actTypeClause = buildActivityTypeClause(activityFilter);
+
+  const dueAggSelect = `COUNT(*) as c,
+    SUM(CASE WHEN i.due_date != '' AND i.due_date >= ? AND i.due_date <= ? THEN 1 ELSE 0 END) as due4days,
+    SUM(CASE WHEN i.due_date = ? THEN 1 ELSE 0 END) as dueToday,
+    SUM(CASE WHEN i.due_date != '' AND i.due_date < ? THEN 1 ELSE 0 END) as overdue`;
+  const dueAggParams: (string | number)[] = [todayStr, plus4Str, todayStr, todayStr];
+
+  const projectsStmt = env.DB.prepare(
     user.role === 'admin'
       ? `SELECT p.*, COALESCE(pm.pinned, 0) as pinned
            FROM projects p
@@ -46,62 +66,42 @@ export const GET = defineHandler(async (c) => {
            JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
            WHERE p.archived = 0
            ORDER BY pm.pinned DESC, p.created_at ASC`
-  )
-    .bind(user.id)
-    .all<DashboardProject>();
+  ).bind(user.id);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const plus4Str = addDaysYmd(todayStr, 4);
+  const assignedStmt = env.DB.prepare(
+    `SELECT ${myFilter === 'assigned' ? dueAggSelect : 'COUNT(*) as c'}
+       FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql} AND i.assignee_id = ?`
+  ).bind(...(myFilter === 'assigned' ? dueAggParams : []), ...visibleIssue.params, user.id);
 
-  // Pill counts for "自分の課題"
-  const [assignedCnt, createdCnt, watchingCnt] = await Promise.all([
-    env.DB.prepare(
-      `SELECT COUNT(*) as c FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
-         WHERE COALESCE(st.is_closed, 0) = 0 AND i.assignee_id = ?`
-    )
-      .bind(user.id)
-      .first<{ c: number }>(),
-    env.DB.prepare(
-      `SELECT COUNT(*) as c FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
-         WHERE COALESCE(st.is_closed, 0) = 0 AND i.created_by = ?`
-    )
-      .bind(user.id)
-      .first<{ c: number }>(),
-    env.DB.prepare(
-      `SELECT COUNT(*) as c FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
-         WHERE COALESCE(st.is_closed, 0) = 0 AND EXISTS (SELECT 1 FROM issue_watchers w WHERE w.issue_id = i.id AND w.user_id = ?)`
-    )
-      .bind(user.id)
-      .first<{ c: number }>(),
-  ]);
+  const createdStmt = env.DB.prepare(
+    `SELECT ${myFilter === 'created' ? dueAggSelect : 'COUNT(*) as c'}
+       FROM issues i LEFT JOIN statuses st ON st.id = i.status_id
+       WHERE COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql} AND i.created_by = ?`
+  ).bind(...(myFilter === 'created' ? dueAggParams : []), ...visibleIssue.params, user.id);
 
-  let baseMyClause = 'COALESCE(st.is_closed, 0) = 0';
-  const baseMyParams: number[] = [];
-  if (myFilter === 'assigned') {
-    baseMyClause += ' AND i.assignee_id = ?';
-    baseMyParams.push(user.id);
-  } else if (myFilter === 'created') {
-    baseMyClause += ' AND i.created_by = ?';
-    baseMyParams.push(user.id);
-  } else if (myFilter === 'watching') {
-    baseMyClause += ' AND EXISTS (SELECT 1 FROM issue_watchers w WHERE w.issue_id = i.id AND w.user_id = ?)';
-    baseMyParams.push(user.id);
-  }
-
-  const dueCountsRow = await env.DB.prepare(
-    `SELECT
-         SUM(CASE WHEN i.due_date != '' AND i.due_date >= ? AND i.due_date <= ? THEN 1 ELSE 0 END) as due4days,
-         SUM(CASE WHEN i.due_date = ? THEN 1 ELSE 0 END) as dueToday,
-         SUM(CASE WHEN i.due_date != '' AND i.due_date < ? THEN 1 ELSE 0 END) as overdue
-       FROM issues i
+  const watchingStmt = env.DB.prepare(
+    `SELECT ${myFilter === 'watching' ? dueAggSelect : 'COUNT(*) as c'}
+       FROM issue_watchers w
+       JOIN issues i ON i.id = w.issue_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       WHERE ${baseMyClause}`
-  )
-    .bind(todayStr, plus4Str, todayStr, todayStr, ...baseMyParams)
-    .first<DueCounts>();
+       WHERE w.user_id = ? AND COALESCE(st.is_closed, 0) = 0 AND ${visibleIssue.sql}`
+  ).bind(...(myFilter === 'watching' ? dueAggParams : []), user.id, ...visibleIssue.params);
 
-  let issueWhere = [baseMyClause];
-  const issueParams: (string | number)[] = [...baseMyParams];
+  const issueWhere = [`COALESCE(st.is_closed, 0) = 0`, visibleIssue.sql];
+  const issueParams: (string | number)[] = [];
+  let myFrom = 'FROM issues i';
+  if (myFilter === 'assigned') {
+    issueWhere.push('i.assignee_id = ?');
+    issueParams.push(...visibleIssue.params, user.id);
+  } else if (myFilter === 'created') {
+    issueWhere.push('i.created_by = ?');
+    issueParams.push(...visibleIssue.params, user.id);
+  } else {
+    myFrom = 'FROM issue_watchers w JOIN issues i ON i.id = w.issue_id';
+    issueWhere.unshift('w.user_id = ?');
+    issueParams.push(user.id, ...visibleIssue.params);
+  }
 
   if (dueFilter === 'today') {
     issueWhere.push('i.due_date = ?');
@@ -114,51 +114,73 @@ export const GET = defineHandler(async (c) => {
     issueParams.push(todayStr);
   }
 
-  const myIssuesRes = await env.DB.prepare(
+  const myIssuesStmt = env.DB.prepare(
     `SELECT i.id, i.issue_key, i.summary, i.priority_id, i.due_date, i.start_date,
               p.project_key, p.name as project_name,
               st.id as status_id, st.name as status_name, st.color as status_color, st.is_closed,
               it.name as issue_type_name, it.color as issue_type_color
-       FROM issues i
+       ${myFrom}
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
        WHERE ${issueWhere.join(' AND ')}
        ORDER BY CASE WHEN i.due_date = '' THEN 1 ELSE 0 END, i.due_date ASC, i.updated_at DESC
        LIMIT 50`
-  )
-    .bind(...issueParams)
-    .all<MyIssueItem>();
+  ).bind(...issueParams);
 
-  const actTypeClause = buildActivityTypeClause(activityFilter);
-  const activitiesRes = await env.DB.prepare(
-    `SELECT a.*, p.project_key, p.name as project_name,
+  const activitiesStmt = env.DB.prepare(
+    `WITH page AS (
+       SELECT a.*
+         FROM activities a
+         WHERE (a.project_id IS NULL OR ${visibleAct.sql}) ${actTypeClause ? `AND ${actTypeClause}` : ''}
+         ORDER BY a.created_at DESC
+         LIMIT 50
+     )
+     SELECT a.*, p.project_key, p.name as project_name,
               u.name as user_name, u.user_id as user_handle, u.avatar_color as user_color,
               i.issue_key, i.summary as issue_summary,
               w.name as wiki_name,
-              (SELECT COUNT(*) FROM stars s WHERE s.target_type = 'activity' AND s.target_id = a.id) as star_count
-       FROM activities a
+              COALESCE(sc.star_count, 0) as star_count
+       FROM page a
        LEFT JOIN projects p ON p.id = a.project_id
        LEFT JOIN users u ON u.id = a.created_by
        LEFT JOIN issues i ON i.id = a.issue_id
        LEFT JOIN wikis w ON w.id = a.wiki_id
-       ${actTypeClause ? `WHERE ${actTypeClause}` : ''}
-       ORDER BY a.created_at DESC
-       LIMIT 50`
-  ).all<ActivityFeedRow>();
+       LEFT JOIN (
+         SELECT target_id, COUNT(*) AS star_count
+           FROM stars
+           WHERE target_type = 'activity' AND target_id IN (SELECT id FROM page)
+           GROUP BY target_id
+       ) sc ON sc.target_id = a.id
+       ORDER BY a.created_at DESC`
+  ).bind(...visibleAct.params);
+
+  const [projectsRes, assignedRes, createdRes, watchingRes, myIssuesRes, activitiesRes] = await env.DB.batch([
+    projectsStmt,
+    assignedStmt,
+    createdStmt,
+    watchingStmt,
+    myIssuesStmt,
+    activitiesStmt,
+  ]);
+
+  const assignedCnt = (assignedRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
+  const createdCnt = (createdRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
+  const watchingCnt = (watchingRes.results[0] as PillDueRow | undefined) ?? { c: 0 };
+  const activeDue: PillDueRow = myFilter === 'assigned' ? assignedCnt : myFilter === 'created' ? createdCnt : watchingCnt;
 
   return json({
-    projects: projectsRes.results,
-    myIssues: myIssuesRes.results,
+    projects: projectsRes.results as DashboardProject[],
+    myIssues: myIssuesRes.results as MyIssueItem[],
     counts: {
-      assigned: assignedCnt?.c || 0,
-      created: createdCnt?.c || 0,
-      watching: watchingCnt?.c || 0,
-      due4days: Number(dueCountsRow?.due4days || 0),
-      dueToday: Number(dueCountsRow?.dueToday || 0),
-      overdue: Number(dueCountsRow?.overdue || 0),
+      assigned: assignedCnt.c || 0,
+      created: createdCnt.c || 0,
+      watching: watchingCnt.c || 0,
+      due4days: Number(activeDue.due4days || 0),
+      dueToday: Number(activeDue.dueToday || 0),
+      overdue: Number(activeDue.overdue || 0),
     },
-    activities: activitiesRes.results.map((a) => ({
+    activities: (activitiesRes.results as ActivityFeedRow[]).map((a) => ({
       ...a,
       content: safeJsonParse(a.content_json, {}),
     })),

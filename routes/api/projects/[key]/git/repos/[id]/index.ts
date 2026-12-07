@@ -1,26 +1,43 @@
 import { defineHandler } from 'void';
+import type { CloudContext } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { error, json, parseBody } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
-import type { GithubRepoRow } from '#server/types.ts';
+import { featureDisabled, requireProjectAdmin } from '#server/projects.ts';
+import type { AuthUser, Env, GithubRepoRow, ProjectRow } from '#server/types.ts';
+
+type GitRepoGuard =
+  | { denied: Response; user: null; project: null; id: null }
+  | { denied: null; user: AuthUser; project: ProjectRow; id: number; env: Env };
+
+async function requireGitRepoTarget(c: CloudContext): Promise<GitRepoGuard> {
+  const { env } = apiContext(c);
+  const { denied, user, project } = await requireProjectAdmin(c);
+  if (denied) return { denied, user: null, project: null, id: null };
+  const off = featureDisabled(project, 'git');
+  if (off) return { denied: off, user: null, project: null, id: null };
+  const id = digitsParam(c, 'id');
+  if (id === null) return { denied: apiNotFound(c), user: null, project: null, id: null };
+  return { denied: null, user, project, id: Number(id), env };
+}
 
 // Change the settings of a linked repo. A field that is not sent keeps its value, and an empty
 // token or secret clears it. Neither is ever sent back.
 export const PATCH = defineHandler(async (c) => {
-  const { request, env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
-  if (denied) return denied;
-
-  const id = digitsParam(c, 'id');
-  if (id === null) return apiNotFound(c);
+  const guard = await requireGitRepoTarget(c);
+  if (guard.denied) return guard.denied;
+  const { env, user, project, id } = guard;
 
   const existing = await env.DB.prepare('SELECT * FROM github_repos WHERE id = ? AND project_id = ?')
-    .bind(Number(id), project.id)
+    .bind(id, project.id)
     .first<GithubRepoRow>();
   if (!existing) return error('リポジトリが見つかりません', 404, 'NOT_FOUND');
 
-  const body = await parseBody(request);
+  const body = await parseBody(apiContext(c).request);
   const text = (value: unknown, current: string | null): string => (value === undefined ? (current ?? '') : String(value ?? '').trim());
+  const nextWebhookSecret = text(body.webhook_secret, existing.webhook_secret);
+  if (!nextWebhookSecret && !(user.role === 'admin' && env.GITHUB_WEBHOOK_SECRET && existing.space_credentials)) {
+    return error('Webhook Secret を空にすることはできません（省略できるのはスペース管理者のスペース共通設定リンクだけです）', 400);
+  }
   await env.DB.prepare(
     `UPDATE github_repos SET display_name = ?, default_branch = ?, access_token = ?, webhook_secret = ?, auto_close_issues = ?
        WHERE id = ?`
@@ -29,7 +46,7 @@ export const PATCH = defineHandler(async (c) => {
       text(body.display_name, existing.display_name) || `${existing.owner}/${existing.repo}`,
       text(body.default_branch, existing.default_branch) || existing.default_branch,
       text(body.access_token, existing.access_token),
-      text(body.webhook_secret, existing.webhook_secret),
+      nextWebhookSecret,
       body.auto_close_issues === undefined ? existing.auto_close_issues : body.auto_close_issues ? 1 : 0,
       existing.id
     )
@@ -48,13 +65,9 @@ export const PATCH = defineHandler(async (c) => {
 
 // Delete repo. Sign-in and the project are checked before the repo id.
 export const DELETE = defineHandler(async (c) => {
-  const { env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
-  if (denied) return denied;
+  const guard = await requireGitRepoTarget(c);
+  if (guard.denied) return guard.denied;
 
-  const id = digitsParam(c, 'id');
-  if (id === null) return apiNotFound(c);
-
-  await env.DB.prepare('DELETE FROM github_repos WHERE id = ? AND project_id = ?').bind(Number(id), project.id).run();
+  await guard.env.DB.prepare('DELETE FROM github_repos WHERE id = ? AND project_id = ?').bind(guard.id, guard.project.id).run();
   return json({ ok: true });
 });

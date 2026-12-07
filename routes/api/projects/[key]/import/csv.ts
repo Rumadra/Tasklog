@@ -1,8 +1,11 @@
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
+import { RESOLUTIONS } from '#server/db.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
+import { checkCustomFields, parentIssueError, PRIORITY_MAP } from '#server/issues.ts';
+import type { CustomFieldValues } from '#server/issues.ts';
 import { requireProject } from '#server/projects.ts';
-import type { IssueTypeRow, StatusRow } from '#server/types.ts';
+import type { CategoryRow, CustomFieldRow, IssueRow, IssueTypeRow, MilestoneRow, ProjectRow, StatusRow, UserRow } from '#server/types.ts';
 
 function parseCsvRows(text: string): string[][] {
   const rows: string[][] = [];
@@ -48,7 +51,32 @@ function parseCsvRows(text: string): string[][] {
   return rows;
 }
 
-// Import Backlog CSV into existing project
+/** The header names each issue column is read from: Tasklog's own CSV export and Backlog's. */
+const COLUMNS = {
+  key: ['キー', 'Key', 'key', 'issue_key'],
+  summary: ['件名', 'Summary', 'summary'],
+  description: ['詳細', 'Description', 'description'],
+  type: ['種別', 'Issue Type', 'issue_type'],
+  status: ['状態', 'Status', 'status'],
+  priority: ['優先度', 'Priority', 'priority'],
+  resolution: ['完了理由', 'Resolution', 'resolution'],
+  assignee: ['担当者', 'Assignee', 'assignee'],
+  category: ['カテゴリー', 'カテゴリー名', 'Category', 'category'],
+  milestone: ['マイルストーン', 'Milestone', 'milestone'],
+  start: ['開始日', 'Start Date', 'start_date'],
+  due: ['期限日', 'Due Date', 'due_date'],
+  estimated: ['予定時間', 'Estimated Hours', 'estimated_hours'],
+  actual: ['実績時間', 'Actual Hours', 'actual_hours'],
+  parent: ['親課題', '親課題キー', 'Parent Issue', 'parent_issue_key'],
+};
+
+/** `2024/1/5` or `2024-01-05 10:00` as `2024-01-05`; null when the text is not a date. */
+function csvDate(text: string): string | null {
+  const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(text);
+  return m ? `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}` : null;
+}
+
+// Import a CSV of issues (Tasklog's CSV export or Backlog's) into an existing project
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user, project } = await requireProject(c);
@@ -62,65 +90,159 @@ export const POST = defineHandler(async (c) => {
   if (rows.length < 2) return error('CSVにデータ行がありません', 400);
 
   const header = rows[0].map((h) => h.trim());
-  const idx = (names: string[]) => header.findIndex((h) => names.includes(h));
-  const summaryIdx = idx(['件名', 'Summary', 'summary']);
-  if (summaryIdx === -1) return error('CSVに「件名」または「Summary」列が必要です', 400);
+  const col = Object.fromEntries(Object.entries(COLUMNS).map(([k, names]) => [k, header.findIndex((h) => names.includes(h))])) as Record<
+    keyof typeof COLUMNS,
+    number
+  >;
+  if (col.summary === -1) return error('CSVに「件名」または「Summary」列が必要です', 400);
 
-  const descIdx = idx(['詳細', 'Description', 'description']);
-  const typeIdx = idx(['種別', 'Issue Type', 'issue_type']);
-  const statusIdx = idx(['状態', 'Status', 'status']);
-  const priorityIdx = idx(['優先度', 'Priority', 'priority']);
-  const startIdx = idx(['開始日', 'Start Date', 'start_date']);
-  const dueIdx = idx(['期限日', 'Due Date', 'due_date']);
+  const db = env.DB;
+  const [types, statuses, categories, milestones, members, customFields] = await Promise.all([
+    db
+      .prepare('SELECT id, name FROM issue_types WHERE project_id = ? ORDER BY display_order')
+      .bind(project.id)
+      .all<Pick<IssueTypeRow, 'id' | 'name'>>(),
+    db
+      .prepare('SELECT id, name FROM statuses WHERE project_id = ? ORDER BY display_order')
+      .bind(project.id)
+      .all<Pick<StatusRow, 'id' | 'name'>>(),
+    db.prepare('SELECT id, name FROM categories WHERE project_id = ?').bind(project.id).all<Pick<CategoryRow, 'id' | 'name'>>(),
+    db.prepare('SELECT id, name FROM milestones WHERE project_id = ?').bind(project.id).all<Pick<MilestoneRow, 'id' | 'name'>>(),
+    db
+      .prepare('SELECT u.id, u.name, u.user_id FROM project_members pm JOIN users u ON u.id = pm.user_id WHERE pm.project_id = ?')
+      .bind(project.id)
+      .all<Pick<UserRow, 'id' | 'name' | 'user_id'>>(),
+    db.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order, id').bind(project.id).all<CustomFieldRow>(),
+  ]);
+  const byName = <T extends { id: number; name: string }>(list: T[]) => new Map(list.map((x) => [x.name, x.id]));
+  const typeIds = byName(types.results);
+  const statusIds = byName(statuses.results);
+  const categoryIds = byName(categories.results);
+  const milestoneIds = byName(milestones.results);
+  const memberIds = new Map(members.results.flatMap((m) => [[m.name, m.id] as const, [m.user_id, m.id] as const]));
+  const priorityIds = new Map([
+    ...Object.entries(PRIORITY_MAP).map(([id, name]) => [name, Number(id)] as const),
+    ['High', 2],
+    ['Normal', 3],
+    ['Low', 4],
+  ]);
+  const resolutionIds = new Map(RESOLUTIONS.map((r) => [r.name, r.id]));
+  const fieldColumns = customFields.results.map((f) => ({ field: f, at: header.indexOf(f.name) })).filter((f) => f.at !== -1);
 
-  const { results: types } = await env.DB.prepare('SELECT id, name FROM issue_types WHERE project_id = ?')
-    .bind(project.id)
-    .all<Pick<IssueTypeRow, 'id' | 'name'>>();
-  const { results: statuses } = await env.DB.prepare('SELECT id, name FROM statuses WHERE project_id = ?')
-    .bind(project.id)
-    .all<Pick<StatusRow, 'id' | 'name'>>();
-  const typeMap: Record<string, number> = Object.fromEntries(types.map((t) => [t.name, t.id]));
-  const statusMap: Record<string, number> = Object.fromEntries(statuses.map((s) => [s.name, s.id]));
-  const defaultTypeId = types.at(0)?.id || null;
-  const defaultStatusId = statuses.at(0)?.id || null;
+  // Values that cannot be used are left empty and reported once per column and value.
+  const unmatched = new Map<string, number>();
+  const miss = (label: string, value: string, reason = 'このプロジェクトにない') => {
+    const what = `${label}「${value}」は${reason}ため空欄にしました`;
+    unmatched.set(what, (unmatched.get(what) ?? 0) + 1);
+  };
+  const pick = (r: string[], at: number) => (at === -1 ? '' : (r[at] || '').trim());
+  const lookup = (r: string[], at: number, ids: Map<string, number>, label: string) => {
+    const value = pick(r, at);
+    if (!value) return null;
+    // A Backlog cell may list several categories; the first one this project knows is used.
+    const id =
+      value
+        .split(/\s*,\s*/)
+        .map((v) => ids.get(v))
+        .find((v) => v !== undefined) ?? ids.get(value);
+    if (id === undefined) miss(label, value);
+    return id ?? null;
+  };
+  const date = (r: string[], at: number, label: string) => {
+    const value = pick(r, at);
+    if (!value) return '';
+    const d = csvDate(value);
+    if (d === null) miss(label, value, '日付として読めない');
+    return d ?? '';
+  };
+  const hours = (r: string[], at: number, label: string) => {
+    const value = pick(r, at);
+    if (!value) return null;
+    const n = Number(value);
+    if (!Number.isFinite(n) || n < 0) miss(label, value, '時間として読めない');
+    return Number.isFinite(n) && n >= 0 ? n : null;
+  };
 
-  let seq = project.issue_seq || 0;
-  let imported = 0;
-  const now = nowSql();
-
-  for (const r of rows.slice(1)) {
-    const summary = (r[summaryIdx] || '').trim();
+  const skipped: string[] = [];
+  const prepared = [];
+  for (const [i, r] of rows.slice(1).entries()) {
+    const summary = pick(r, col.summary);
     if (!summary) continue;
-    seq++;
-    const issueKey = `${project.project_key}-${seq}`;
-    const pName = priorityIdx >= 0 ? (r[priorityIdx] || '').trim() : '';
-    const priorityId = pName === '高' || pName === 'High' ? 2 : pName === '低' || pName === 'Low' ? 4 : 3;
-
-    await env.DB.prepare(
-      `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, start_date, due_date, created_by, updated_by, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    )
-      .bind(
-        project.id,
-        seq,
-        issueKey,
-        (typeIdx >= 0 && typeMap[(r[typeIdx] || '').trim()]) || defaultTypeId,
+    const input: Record<string, string> = {};
+    for (const f of fieldColumns) input[String(f.field.id)] = r[f.at] || '';
+    const fields = checkCustomFields(customFields.results, input, {});
+    if (fields.error !== null) {
+      skipped.push(`${i + 2}行目「${summary}」: ${fields.error}`);
+      continue;
+    }
+    prepared.push({
+      id: 0,
+      oldKey: pick(r, col.key),
+      parentKey: pick(r, col.parent),
+      values: [
+        lookup(r, col.type, typeIds, '種別') ?? types.results.at(0)?.id ?? null,
         summary,
-        descIdx >= 0 ? r[descIdx] || '' : '',
-        (statusIdx >= 0 && statusMap[(r[statusIdx] || '').trim()]) || defaultStatusId,
-        priorityId,
-        startIdx >= 0 ? (r[startIdx] || '').slice(0, 10) : '',
-        dueIdx >= 0 ? (r[dueIdx] || '').slice(0, 10) : '',
-        user.id,
-        user.id,
-        now,
-        now
-      )
-      .run();
-    imported++;
+        col.description === -1 ? '' : r[col.description] || '',
+        lookup(r, col.status, statusIds, '状態') ?? statuses.results.at(0)?.id ?? null,
+        lookup(r, col.priority, priorityIds, '優先度') ?? 3,
+        lookup(r, col.resolution, resolutionIds, '完了理由'),
+        lookup(r, col.assignee, memberIds, '担当者'),
+        lookup(r, col.category, categoryIds, 'カテゴリー'),
+        lookup(r, col.milestone, milestoneIds, 'マイルストーン'),
+        date(r, col.start, '開始日'),
+        date(r, col.due, '期限日'),
+        hours(r, col.estimated, '予定時間'),
+        hours(r, col.actual, '実績時間'),
+        JSON.stringify(fields.values satisfies CustomFieldValues),
+      ],
+    });
   }
 
-  await env.DB.prepare('UPDATE projects SET issue_seq = ?, updated_at = ? WHERE id = ?').bind(seq, now, project.id).run();
+  const now = nowSql();
+  const newIds = new Map<string, number>();
+  if (prepared.length > 0) {
+    // Reserve the keys in one step so a concurrent issue cannot take one of them.
+    const reserved = await db
+      .prepare('UPDATE projects SET issue_seq = issue_seq + ?, updated_at = ? WHERE id = ? RETURNING issue_seq')
+      .bind(prepared.length, now, project.id)
+      .first<Pick<ProjectRow, 'issue_seq'>>();
+    let seq = reserved!.issue_seq - prepared.length;
+    for (const row of prepared) {
+      seq++;
+      const res = await db
+        .prepare(
+          `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, resolution_id,
+             assignee_id, category_id, milestone_id, start_date, due_date, estimated_hours, actual_hours, custom_fields_json,
+             created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(project.id, seq, `${project.project_key}-${seq}`, ...row.values, user.id, user.id, now, now)
+        .run();
+      row.id = res.meta.last_row_id;
+      if (row.oldKey) newIds.set(row.oldKey, row.id);
+    }
+  }
 
-  return json({ ok: true, imported }, 201);
+  // A parent named by the CSV's own key column, or an issue already in the project.
+  const parentProblems: string[] = [];
+  for (const row of prepared) {
+    if (!row.parentKey) continue;
+    const existing = await db
+      .prepare('SELECT id FROM issues WHERE project_id = ? AND issue_key = ?')
+      .bind(project.id, row.parentKey)
+      .first<Pick<IssueRow, 'id'>>();
+    const parentId = newIds.get(row.parentKey) ?? existing?.id;
+    const problem =
+      parentId === undefined ? '親課題がこのプロジェクトにありません' : await parentIssueError(db, project.id, parentId, row.id);
+    if (problem !== null || parentId === undefined) {
+      parentProblems.push(`親課題「${row.parentKey}」を設定できませんでした: ${problem}`);
+      continue;
+    }
+    await db.prepare('UPDATE issues SET parent_issue_id = ? WHERE id = ?').bind(parentId, row.id).run();
+  }
+
+  const read = new Set([...Object.values(col), ...fieldColumns.map((f) => f.at)]);
+  const ignoredColumns = header.filter((h, i) => h && !read.has(i));
+  const warnings = [...skipped, ...parentProblems, ...[...unmatched].map(([what, n]) => `${what}（${n}件）`)];
+  return json({ ok: true, imported: prepared.length, skipped: skipped.length, warnings, ignoredColumns }, 201);
 });

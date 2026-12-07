@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json } from '#server/http.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { IssueRow, MilestoneRow } from '#server/types.ts';
 
 type GanttIssue = Pick<
@@ -37,6 +38,9 @@ type GanttIssue = Pick<
   child_count: number;
 };
 
+const MAX_BARS = 1000;
+const MAX_UNDATED = 50;
+
 // Gantt endpoint (Single project & Cross-Project)
 export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
@@ -54,11 +58,12 @@ export const GET = defineHandler(async (c) => {
   const statusIds = (sp.get('statusIds') || '').split(',').map(Number).filter(Boolean);
   const includeClosed = sp.get('includeClosed') !== 'false';
 
-  const where = ['p.archived = 0'];
-  const params: (string | number)[] = [];
+  const visible = visibleProjects(user, 'p.id');
+  const where = ['p.archived = 0', 'p.chart_enabled = 1', visible.sql];
+  const params: (string | number)[] = [...visible.params];
   if (projectKeys.length > 0) {
-    where.push(`UPPER(p.project_key) IN (${projectKeys.map(() => 'UPPER(?)').join(',')})`);
-    params.push(...projectKeys);
+    where.push('p.project_key IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(projectKeys.map((k) => k.toUpperCase())));
   }
   if (assigneeId === 'me') {
     where.push('i.assignee_id = ?');
@@ -80,59 +85,82 @@ export const GET = defineHandler(async (c) => {
     params.push(Number(milestoneId));
   }
   if (statusIds.length > 0) {
-    where.push(`i.status_id IN (${statusIds.map(() => '?').join(',')})`);
-    params.push(...statusIds);
+    where.push('i.status_id IN (SELECT value FROM json_each(?))');
+    params.push(JSON.stringify(statusIds));
   } else if (!includeClosed) {
     where.push('COALESCE(st.is_closed, 0) = 0');
   }
 
-  const { results } = await env.DB.prepare(
-    `SELECT i.id, i.project_id, i.issue_key, i.parent_issue_id, i.summary, i.start_date, i.due_date,
+  const columns = `i.id, i.project_id, i.issue_key, i.parent_issue_id, i.summary, i.start_date, i.due_date,
               i.estimated_hours, i.actual_hours, i.priority_id,
               p.project_key, p.name as project_name, p.icon_color as project_color,
               st.id as status_id, st.name as status_name, st.color as status_color, st.is_closed,
               it.id as issue_type_id, it.name as issue_type_name, it.color as issue_type_color,
               u.id as assignee_id, u.name as assignee_name, u.avatar_color as assignee_color,
               m.id as milestone_id, m.name as milestone_name,
-              c.id as category_id, c.name as category_name,
-              (SELECT COUNT(*) FROM issues ch WHERE ch.parent_issue_id = i.id) as child_count
-       FROM issues i
+              c.id as category_id, c.name as category_name`;
+  const joins = `FROM issues i
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN issue_types it ON it.id = i.issue_type_id
        LEFT JOIN users u ON u.id = i.assignee_id
        LEFT JOIN milestones m ON m.id = i.milestone_id
-       LEFT JOIN categories c ON c.id = i.category_id
-       WHERE ${where.join(' AND ')}
+       LEFT JOIN categories c ON c.id = i.category_id`;
+  const countJoins =
+    statusIds.length === 0 && !includeClosed
+      ? 'FROM issues i JOIN projects p ON p.id = i.project_id LEFT JOIN statuses st ON st.id = i.status_id'
+      : 'FROM issues i JOIN projects p ON p.id = i.project_id';
+  const dated = "(COALESCE(i.start_date, '') != '' OR COALESCE(i.due_date, '') != '')";
+
+  const stmts: D1PreparedStatement[] = [
+    env.DB.prepare(
+      `SELECT ${columns} ${joins}
+       WHERE ${where.join(' AND ')} AND ${dated}
        ORDER BY p.id ASC, COALESCE(i.parent_issue_id, i.id) ASC, CASE WHEN i.parent_issue_id IS NULL THEN 0 ELSE 1 END ASC, i.key_id ASC
-       LIMIT 350`
-  )
-    .bind(...params)
-    .all<GanttIssue>();
-
-  const allIssues = results;
-  const datedIssues = allIssues.filter((i) => i.start_date || i.due_date);
-  const undatedIssues = allIssues.filter((i) => !i.start_date && !i.due_date);
-
-  // Fetch milestones for flag markers on the Gantt timeline
-  let milestones: (MilestoneRow & { project_key: string })[] = [];
+       LIMIT ${MAX_BARS + 1}`
+    ).bind(...params),
+    env.DB.prepare(
+      `SELECT ${columns} ${joins} WHERE ${where.join(' AND ')} AND NOT ${dated} ORDER BY p.id ASC, i.key_id ASC LIMIT ${MAX_UNDATED}`
+    ).bind(...params),
+    env.DB.prepare(`SELECT COUNT(*) AS c ${countJoins} WHERE ${where.join(' AND ')} AND NOT ${dated}`).bind(...params),
+  ];
   if (projectKeys.length > 0) {
-    const msRes = await env.DB.prepare(
-      `SELECT m.*, p.project_key FROM milestones m
-         JOIN projects p ON p.id = m.project_id
-         WHERE UPPER(p.project_key) IN (${projectKeys.map(() => 'UPPER(?)').join(',')}) AND m.archived = 0
-         ORDER BY m.release_due_date ASC`
-    )
-      .bind(...projectKeys)
-      .all<MilestoneRow & { project_key: string }>();
-    milestones = msRes.results;
+    stmts.push(
+      env.DB.prepare(
+        `SELECT m.*, p.project_key FROM milestones m
+           JOIN projects p ON p.id = m.project_id
+           WHERE p.project_key IN (SELECT value FROM json_each(?)) AND m.archived = 0 AND ${visible.sql}
+           ORDER BY m.release_due_date ASC`
+      ).bind(JSON.stringify(projectKeys.map((k) => k.toUpperCase())), ...visible.params)
+    );
   }
+  const batchRes = await env.DB.batch(stmts);
+  const datedAll = batchRes[0].results as GanttIssue[];
+  const datedIssues = datedAll.slice(0, MAX_BARS);
+  const undatedIssues = batchRes[1].results as GanttIssue[];
+  const undatedCount = (batchRes[2].results[0] as { c: number } | undefined)?.c ?? 0;
+  const milestones = projectKeys.length > 0 ? (batchRes[3].results as (MilestoneRow & { project_key: string })[]) : [];
+
+  const allShownIds = [...datedIssues, ...undatedIssues].map((i) => i.id);
+  const childCountMap = new Map<number, number>();
+  if (allShownIds.length > 0) {
+    const { results: childCounts } = await env.DB.prepare(
+      'SELECT parent_issue_id, COUNT(*) AS c FROM issues WHERE parent_issue_id IN (SELECT value FROM json_each(?)) GROUP BY parent_issue_id'
+    )
+      .bind(JSON.stringify(allShownIds))
+      .all<{ parent_issue_id: number; c: number }>();
+    for (const row of childCounts) childCountMap.set(row.parent_issue_id, row.c);
+  }
+  for (const issue of datedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
+  for (const issue of undatedIssues) issue.child_count = childCountMap.get(issue.id) ?? 0;
 
   return json({
-    issues: allIssues,
+    issues: datedIssues,
     datedCount: datedIssues.length,
-    undatedCount: undatedIssues.length,
-    undatedIssues: undatedIssues.slice(0, 50),
+    /** More dated issues match than the chart draws. */
+    truncated: datedAll.length > MAX_BARS,
+    undatedCount,
+    undatedIssues,
     milestones,
   });
 });

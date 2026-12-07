@@ -2,6 +2,7 @@ import {
   api,
   state,
   esc,
+  safeColor,
   toast,
   openModal,
   copyText,
@@ -76,7 +77,8 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
     const q = new URLSearchParams();
     Object.entries(filter).forEach(([k, v]) => {
       if (k === 'page') return;
-      if (v !== '') q.set(k, String(v));
+      // An empty status means every status, unlike a missing one, which means the default "not closed".
+      if (v !== '' || k === 'statusId') q.set(k, String(v));
     });
     if (includePaging) {
       q.set('limit', String(pageSize));
@@ -101,7 +103,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         <div class="issue-slideover">
           <div class="flex justify-between items-center mb-2">
             <div class="flex items-center gap-2">
-              <span class="pill pill-type" style="background:${esc(i.issue_type_color || '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+              <span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
               <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:700;">${esc(i.issue_key)}</a>
             </div>
             <div class="flex gap-1">
@@ -111,7 +113,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           </div>
           <h3 style="margin:6px 0 10px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex items-center gap-2 mb-3" style="flex-wrap:wrap;">
-            <select class="form-control" id="slide-status-sel" style="width:auto;height:28px;padding:2px 8px;font-size:12px;">
+            <select class="form-control" id="slide-status-sel" style="width:auto;height:28px;padding:2px 28px 2px 8px;font-size:12px;">
               ${meta.statuses.map((s: ApiData) => `<option value="${s.id}" ${s.id === i.status_id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}
             </select>
             <span class="text-xs text-muted">担当: <strong>${esc(i.assignee_name || '未設定')}</strong></span>
@@ -228,11 +230,11 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         box.querySelector<HTMLElement>('#bulk-cancel')!.onclick = close;
         box.querySelector<HTMLElement>('#bulk-delete-btn')!.onclick = async () => {
           if (!confirm(`${selectedIds.size}件の課題を完全に削除しますか？`)) return;
-          await api(`/api/projects/${encodeURIComponent(projectKey)}/issues/bulk`, {
+          const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues/bulk`, {
             method: 'POST',
             body: { action: 'delete', issueIds: [...selectedIds] },
           });
-          toast('課題を削除しました');
+          toast(`${res.deleted}件の課題を削除しました`);
           selectedIds.clear();
           close();
           load();
@@ -241,8 +243,14 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
           e.preventDefault();
           const payload: Record<string, unknown> = Object.fromEntries(new FormData(e.target as HTMLFormElement).entries());
           payload.issueIds = [...selectedIds];
-          await api(`/api/projects/${encodeURIComponent(projectKey)}/issues/bulk`, { method: 'POST', body: payload });
-          toast(`${selectedIds.size}件の課題を一括更新しました`);
+          let res: ApiData;
+          try {
+            res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues/bulk`, { method: 'POST', body: payload });
+          } catch (err) {
+            toast((err as Error).message, 'error');
+            return;
+          }
+          toast(res.updated > 0 ? `${res.updated}件の課題を一括更新しました` : '変更された課題はありません');
           selectedIds.clear();
           close();
           load();
@@ -349,7 +357,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                   : ''
             }
           </td>
-          <td style="width:88px;"><span class="pill pill-type" style="background:${esc(i.issue_type_color || '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span></td>
+          <td style="width:88px;"><span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span></td>
           <td style="width:128px;white-space:nowrap;">
             <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;" onclick="event.stopPropagation()">${esc(i.issue_key)}</a>
           </td>
@@ -367,7 +375,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             }
           </td>
           <td style="width:104px;text-align:center;">
-            <span class="pill pill-status" style="background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '未対応')}</span>
+            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '未対応')}</span>
           </td>
           ${visibleCols.category ? `<td class="text-sm text-muted" style="white-space:nowrap;">${esc(i.category_name || '')}</td>` : ''}
           ${visibleCols.priority ? `<td style="width:58px;text-align:center;">${priorityIconHtml(i.priority_id)}</td>` : ''}
@@ -411,7 +419,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             </div>
           </div>
           <div class="flex gap-2">
-            <button type="button" class="btn-pill" id="copy-short-url">${ICONS.link} 短いURL</button>
+            <button type="button" class="btn-pill" id="copy-short-url">${ICONS.link} URLをコピー</button>
             <button type="button" class="btn-pill" id="save-filter-btn">${ICONS.filterPlus} 検索条件を保存</button>
           </div>
         </div>
@@ -636,8 +644,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
 
     container.querySelector<HTMLElement>('#copy-short-url')!.onclick = () => {
       const url = `${location.origin}/projects/${projectKey}/issues?${qsAll}`;
-      copyText(url);
-      toast('検索条件URLをコピーしました');
+      void copyText(url, '検索条件URLをコピーしました');
     };
     container.querySelector<HTMLElement>('#save-filter-btn')!.onclick = async () => {
       const name = prompt('保存するフィルタ名を入力してください');

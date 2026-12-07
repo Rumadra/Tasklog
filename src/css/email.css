@@ -1,0 +1,39 @@
+/* Organization settings: email section */
+.email-status {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--border-light);
+}
+.email-status.is-ready {
+  background: #edf4f0;
+  border-color: #c5dfd2;
+  color: #245b4a;
+}
+.email-status.is-blocked {
+  background: #fdeeee;
+  border-color: #f2c2c3;
+  color: var(--danger);
+}
+.email-status-provider {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid currentColor;
+}
+.email-preview pre {
+  margin: 6px 0 0;
+  padding: 10px 12px;
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-light);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

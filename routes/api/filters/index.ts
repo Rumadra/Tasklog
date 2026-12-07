@@ -2,6 +2,7 @@ import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, safeJsonParse } from '#server/http.ts';
+import { projectRole } from '#server/projects.ts';
 import type { SavedFilterRow } from '#server/types.ts';
 
 type SavedFilterListItem = SavedFilterRow & { project_key: string | null; project_name: string | null };
@@ -30,8 +31,10 @@ export const POST = defineHandler(async (c) => {
   if (denied) return denied;
   const body = await parseBody(request);
   if (!body.name) return error('フィルタ名を入力してください', 400);
+  const projectId = body.project_id ? Number(body.project_id) : null;
+  if (projectId !== null && !(await projectRole(env.DB, user, projectId))) return error('プロジェクトが見つかりません', 404, 'NOT_FOUND');
   const res = await env.DB.prepare('INSERT INTO saved_filters (user_id, project_id, name, query_json) VALUES (?, ?, ?, ?)')
-    .bind(user.id, body.project_id || null, String(body.name).trim(), JSON.stringify(body.query || {}))
+    .bind(user.id, projectId, String(body.name).trim(), JSON.stringify(body.query || {}))
     .run();
   return json({ id: res.meta.last_row_id, name: body.name, query: body.query || {} }, 201);
 });

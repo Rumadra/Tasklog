@@ -1,6 +1,7 @@
 import { defineHandler } from 'void';
 import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
+import { visibleProjects } from '#server/projects.ts';
 import type { IssueRow } from '#server/types.ts';
 
 type CalendarIssue = Pick<IssueRow, 'issue_key' | 'summary' | 'start_date' | 'due_date'> & { project_name: string };
@@ -10,15 +11,16 @@ export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
+  const visible = visibleProjects(user, 'p.id');
   const { results } = await env.DB.prepare(
     `SELECT i.issue_key, i.summary, i.start_date, i.due_date, p.name as project_name
        FROM issues i
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
-       WHERE i.assignee_id = ? AND COALESCE(st.is_closed, 0) = 0 AND i.due_date != ''
+       WHERE i.assignee_id = ? AND COALESCE(st.is_closed, 0) = 0 AND i.due_date != '' AND ${visible.sql}
        ORDER BY i.due_date ASC LIMIT 100`
   )
-    .bind(user.id)
+    .bind(user.id, ...visible.params)
     .all<CalendarIssue>();
   const lines = [
     'BEGIN:VCALENDAR',

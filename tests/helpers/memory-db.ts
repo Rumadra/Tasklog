@@ -18,6 +18,22 @@ export function createMemoryDb(): { DB: D1Database; sqlite: DatabaseSync } {
   return { DB: sqliteAsD1(sqlite), sqlite };
 }
 
+/** The API key the demo seed gave a user, by handle. */
+export function seededApiKey(sqlite: DatabaseSync, handle: string): string {
+  const row = sqlite.prepare('SELECT k.api_key FROM api_keys k JOIN users u ON u.id = k.user_id WHERE u.user_id = ?').get(handle);
+  return (row as { api_key: string }).api_key;
+}
+
+let issuedKeys = 0;
+
+/** A personal API key for a user, written straight to the database, for tests that call routes as that user. */
+export function issueApiKey(sqlite: DatabaseSync, userId: number): string {
+  issuedKeys += 1;
+  const apiKey = `pk_test${String(issuedKeys).padStart(33, '0')}`;
+  sqlite.prepare("INSERT INTO api_keys (user_id, api_key, memo) VALUES (?, ?, 'test')").run(userId, apiKey);
+  return apiKey;
+}
+
 /** Collects `ctx.waitUntil` promises so a test can wait for background work to finish. */
 export function createBackgroundContext(): { waitUntil(promise: Promise<unknown>): void; flush(): Promise<void> } {
   const pending: Promise<unknown>[] = [];

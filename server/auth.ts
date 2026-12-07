@@ -1,5 +1,7 @@
-import { parseCookies, error } from './http.ts';
-import type { AuthUser, Env } from './types.ts';
+import { parseCookies, error, nowSql } from './http.ts';
+import { checkIpRestriction, evaluateIpRestriction } from './ip-guard.ts';
+import { ssoReady } from './sso.ts';
+import type { AuthUser, Env, OrgSettingsRow, SessionRow, UserRole } from './types.ts';
 
 const enc = new TextEncoder();
 
@@ -85,16 +87,266 @@ export async function verifyHmacSha256(
   return diff === 0;
 }
 
-export async function createSession(db: D1Database, userId: number): Promise<{ token: string; expires: string }> {
-  const token = randomHex(32);
-  const tokenHash = await sha256Hex(token);
-  const expires = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().replace('T', ' ').slice(0, 19);
-  await db.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?, ?, ?)').bind(tokenHash, userId, expires).run();
-  return { token, expires };
+export type AuthMethod = SessionRow['auth_method'];
+
+/** A moment in the `YYYY-MM-DD HH:MM:SS` UTC form the database stores times in. */
+export function sqlTime(ms: number): string {
+  return new Date(ms).toISOString().replace('T', ' ').slice(0, 19);
 }
 
-export function sessionCookieHeader(token: string, maxAgeSec = 30 * 24 * 60 * 60): string {
+/** The organization's account-security settings, clamped to the ranges the organization settings screen offers. */
+export interface AccountPolicy {
+  passwordMinLength: number;
+  sessionTimeoutDays: number;
+  requireMfa: boolean;
+  /** SSO is on, complete and enforced: only admins may still sign in with a password, as the break-glass path. */
+  ssoEnforced: boolean;
+}
+
+function clampSetting(value: number | null | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+export type PolicyOrgRow = Pick<
+  OrgSettingsRow,
+  | 'password_min_length'
+  | 'session_timeout_days'
+  | 'require_mfa'
+  | 'sso_enabled'
+  | 'sso_enforce'
+  | 'sso_issuer'
+  | 'sso_login_url'
+  | 'sso_token_url'
+  | 'sso_client_id'
+>;
+
+export function accountPolicyFromOrg(org: PolicyOrgRow | null | undefined): AccountPolicy {
+  return {
+    passwordMinLength: clampSetting(org?.password_min_length, 6, 32, 8),
+    sessionTimeoutDays: clampSetting(org?.session_timeout_days, 1, 365, 30),
+    requireMfa: !!org?.require_mfa,
+    ssoEnforced: ssoReady(org) && !!org.sso_enforce,
+  };
+}
+
+export async function accountPolicy(db: D1Database): Promise<AccountPolicy> {
+  const org = await db
+    .prepare(
+      `SELECT password_min_length, session_timeout_days, require_mfa,
+              sso_enabled, sso_enforce, sso_issuer, sso_login_url, sso_token_url, sso_client_id
+         FROM org_settings WHERE id = 1`
+    )
+    .first<PolicyOrgRow>();
+  return accountPolicyFromOrg(org);
+}
+
+/** Whether a user of `role` must sign in through SSO instead of with a password. */
+export function passwordSignInBlocked(policy: Pick<AccountPolicy, 'ssoEnforced'>, role: UserRole): boolean {
+  return policy.ssoEnforced && role !== 'admin';
+}
+
+export function ssoRequiredError(): Response {
+  return error('組織の設定により、シングルサインオン（SSO）でログインしてください。', 403, 'SSO_REQUIRED');
+}
+
+/** The 400 answer for a password shorter than the organization's minimum, or null when it is long enough. */
+export async function passwordPolicyError(db: D1Database, password: string): Promise<Response | null> {
+  const { passwordMinLength } = await accountPolicy(db);
+  if (password.length >= passwordMinLength) return null;
+  return error(`パスワードは${passwordMinLength}文字以上で入力してください`, 400, 'PASSWORD_TOO_SHORT');
+}
+
+export interface NewSession {
+  token: string;
+  expires: string;
+  /** `Set-Cookie` value whose Max-Age matches the session's lifetime. */
+  cookie: string;
+}
+
+/** Starts a session that lasts the organization's session timeout. */
+export async function createSession(db: D1Database, userId: number, authMethod: AuthMethod = 'password'): Promise<NewSession> {
+  const { sessionTimeoutDays } = await accountPolicy(db);
+  const maxAgeSec = sessionTimeoutDays * 24 * 60 * 60;
+  const token = randomHex(32);
+  const tokenHash = await sha256Hex(token);
+  const expires = sqlTime(Date.now() + maxAgeSec * 1000);
+  await db
+    .prepare('INSERT INTO sessions (token_hash, user_id, expires_at, auth_method) VALUES (?, ?, ?, ?)')
+    .bind(tokenHash, userId, expires, authMethod)
+    .run();
+  return { token, expires, cookie: sessionCookieHeader(token, maxAgeSec) };
+}
+
+export function sessionCookieHeader(token: string, maxAgeSec: number): string {
   return `tasklog_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}`;
+}
+
+/**
+ * The active user an unexpired personal API key belongs to. Records the key's use, writing at most once a
+ * minute per key so that a busy script does not turn every request into a database write.
+ */
+async function authenticateApiKey(db: D1Database, apiKey: string): Promise<AuthUser | null> {
+  const now = nowSql();
+  const row = await db
+    .prepare(
+      `SELECT k.id AS key_id, u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at
+       FROM api_keys k
+       JOIN users u ON u.id = k.user_id
+       WHERE k.api_key = ? AND u.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > ?)`
+    )
+    .bind(apiKey, now)
+    .first<AuthUser & { key_id: number }>();
+  if (!row) return null;
+  const { key_id: keyId, ...user } = row;
+  const minuteAgo = new Date(Date.now() - 60_000).toISOString().replace('T', ' ').slice(0, 19);
+  await db
+    .prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)')
+    .bind(now, keyId, minuteAgo)
+    .run();
+  return user;
+}
+
+/**
+ * A 403 when the request presents a personal API key, else null. API keys are managed only from a signed-in
+ * session, so a key that leaks cannot read the user's other keys or issue itself a replacement that never expires.
+ */
+export function refuseApiKey(request: Request): Response | null {
+  const url = new URL(request.url);
+  const bearer = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  const presented = [url.searchParams.get('apiKey'), request.headers.get('X-API-Key'), bearer].some((value) => value?.startsWith('pk_'));
+  if (!presented) return null;
+  return error('APIキーの確認・発行・削除は、ログインした画面の「個人設定 > APIの設定」から行ってください。', 403, 'SESSION_REQUIRED');
+}
+
+/** The session token a request presents: the session cookie, or a bearer / `apiKey` value that is not an API key. */
+export function sessionTokenFrom(request: Request): string {
+  const presented =
+    new URL(request.url).searchParams.get('apiKey') ||
+    request.headers.get('X-API-Key') ||
+    (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  return parseCookies(request).tasklog_session || (presented && !presented.startsWith('pk_') ? presented : '');
+}
+
+/** The live session of `userId` the request presents, or null when it signed in with an API key instead. */
+export async function requestSession(
+  request: Request,
+  db: D1Database,
+  userId: number
+): Promise<Pick<SessionRow, 'id' | 'auth_method'> | null> {
+  const token = sessionTokenFrom(request);
+  if (!token) return null;
+  return db
+    .prepare("SELECT id, auth_method FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > datetime('now')")
+    .bind(await sha256Hex(token), userId)
+    .first<Pick<SessionRow, 'id' | 'auth_method'>>();
+}
+
+/**
+ * The organization requires two-step verification and the request comes from a password session whose
+ * user has not turned it on. API keys and SSO sessions are exempt.
+ */
+export async function mfaSetupRequired(request: Request, db: D1Database, userId: number): Promise<boolean> {
+  const token = sessionTokenFrom(request);
+  if (!token) return false;
+  const row = await db
+    .prepare(
+      `SELECT u.mfa_enabled_at, o.require_mfa
+       FROM sessions s
+       JOIN users u ON u.id = s.user_id
+       JOIN org_settings o ON o.id = 1
+       WHERE s.token_hash = ? AND s.user_id = ? AND s.auth_method = 'password' AND s.expires_at > datetime('now')`
+    )
+    .bind(await sha256Hex(token), userId)
+    .first<{ mfa_enabled_at: string | null; require_mfa: number }>();
+  return !!row && !!row.require_mfa && !row.mfa_enabled_at;
+}
+
+export interface RequestGateResult {
+  ipCheck: { allowed: boolean; clientIp?: string };
+  user: AuthUser | null;
+  mfaSetupRequired: boolean;
+}
+
+/**
+ * Resolves IP restriction, authenticated user, and forced-MFA enrolment gate in 1 D1 query (or 1 batch for API keys)
+ * instead of 3 separate queries per API request.
+ */
+export async function resolveRequestGate(
+  request: Request,
+  env: Pick<Env, 'DB'>,
+  { checkIp }: { checkIp: boolean }
+): Promise<RequestGateResult> {
+  const url = new URL(request.url);
+  const bearer = (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
+  const apiKey = url.searchParams.get('apiKey') || request.headers.get('X-API-Key') || bearer;
+
+  if (apiKey && apiKey.startsWith('pk_')) {
+    const now = nowSql();
+    const [orgRes, keyRes] = await env.DB.batch([
+      env.DB.prepare('SELECT ip_restriction_enabled, allowed_ips_json FROM org_settings WHERE id = 1'),
+      env.DB.prepare(
+        `SELECT k.id AS key_id, u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at
+         FROM api_keys k
+         JOIN users u ON u.id = k.user_id
+         WHERE k.api_key = ? AND u.status = 'active' AND (k.expires_at IS NULL OR k.expires_at > ?)`
+      ).bind(apiKey, now),
+    ]);
+    const ipCheck = checkIp
+      ? evaluateIpRestriction(request, orgRes.results[0] as Pick<OrgSettingsRow, 'ip_restriction_enabled' | 'allowed_ips_json'> | undefined)
+      : { allowed: true };
+    if (!ipCheck.allowed) return { ipCheck, user: null, mfaSetupRequired: false };
+    const row = keyRes.results[0] as (AuthUser & { key_id: number }) | undefined;
+    if (row) {
+      const { key_id: keyId, ...user } = row;
+      const minuteAgo = new Date(Date.now() - 60_000).toISOString().replace('T', ' ').slice(0, 19);
+      await env.DB.prepare('UPDATE api_keys SET last_used_at = ? WHERE id = ? AND (last_used_at IS NULL OR last_used_at <= ?)')
+        .bind(now, keyId, minuteAgo)
+        .run();
+      return { ipCheck, user, mfaSetupRequired: false };
+    }
+    // Invalid `pk_*` key falls through to check a session token if present (matches authenticateRequest).
+  }
+
+  const rawToken = sessionTokenFrom(request);
+  if (!rawToken) {
+    if (!checkIp) return { ipCheck: { allowed: true }, user: null, mfaSetupRequired: false };
+    return { ipCheck: await checkIpRestriction(request, env), user: null, mfaSetupRequired: false };
+  }
+
+  const tokenHash = await sha256Hex(rawToken);
+  const row = await env.DB.prepare(
+    `SELECT o.ip_restriction_enabled, o.allowed_ips_json, o.require_mfa,
+            s.auth_method,
+            u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at, u.mfa_enabled_at
+     FROM org_settings o
+     LEFT JOIN sessions s ON s.token_hash = ? AND s.expires_at > datetime('now')
+     LEFT JOIN users u ON u.id = s.user_id AND u.status = 'active'
+     WHERE o.id = 1`
+  )
+    .bind(tokenHash)
+    .first<
+      Pick<OrgSettingsRow, 'ip_restriction_enabled' | 'allowed_ips_json' | 'require_mfa'> & {
+        auth_method: AuthMethod | null;
+        mfa_enabled_at: string | null;
+      } & Partial<AuthUser>
+    >();
+
+  const ipCheck = checkIp ? evaluateIpRestriction(request, row) : { allowed: true };
+  if (!ipCheck.allowed || !row?.id) return { ipCheck, user: null, mfaSetupRequired: false };
+
+  const user: AuthUser = {
+    id: row.id,
+    user_id: row.user_id!,
+    email: row.email!,
+    name: row.name!,
+    role: row.role!,
+    avatar_color: row.avatar_color!,
+    avatar_url: row.avatar_url!,
+    created_at: row.created_at!,
+  };
+  const mustSetUpMfa = row.auth_method === 'password' && !!row.require_mfa && !row.mfa_enabled_at;
+  return { ipCheck, user, mfaSetupRequired: mustSetUpMfa };
 }
 
 export async function authenticateRequest(request: Request, env: Pick<Env, 'DB'>): Promise<AuthUser | null> {
@@ -105,24 +357,19 @@ export async function authenticateRequest(request: Request, env: Pick<Env, 'DB'>
     (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim();
 
   if (apiKey && apiKey.startsWith('pk_')) {
-    const user = await env.DB.prepare(
-      'SELECT id, user_id, email, name, role, avatar_color, avatar_url, api_key, created_at FROM users WHERE api_key = ?'
-    )
-      .bind(apiKey)
-      .first<AuthUser>();
+    const user = await authenticateApiKey(env.DB, apiKey);
     if (user) return user;
   }
 
-  const cookies = parseCookies(request);
-  const rawToken = cookies.tasklog_session || (apiKey && !apiKey.startsWith('pk_') ? apiKey : '');
+  const rawToken = sessionTokenFrom(request);
   if (!rawToken) return null;
 
   const tokenHash = await sha256Hex(rawToken);
   const row = await env.DB.prepare(
-    `SELECT u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.api_key, u.created_at
+    `SELECT u.id, u.user_id, u.email, u.name, u.role, u.avatar_color, u.avatar_url, u.created_at
      FROM sessions s
      JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > datetime('now')`
+     WHERE s.token_hash = ? AND s.expires_at > datetime('now') AND u.status = 'active'`
   )
     .bind(tokenHash)
     .first<AuthUser>();
@@ -137,6 +384,13 @@ export type AuthGuard = { denied: Response; user: null } | { denied: null; user:
 
 export function requireAuth(user: AuthUser | null): AuthGuard {
   if (!user) return { denied: error('ログインが必要です', 401, 'UNAUTHORIZED'), user: null };
+  return { denied: null, user };
+}
+
+/** Signed in as a space admin or member. Guests work only in the projects they are added to, so they cannot create one. */
+export function requireNonGuest(user: AuthUser | null): AuthGuard {
+  if (!user) return { denied: error('ログインが必要です', 401, 'UNAUTHORIZED'), user: null };
+  if (user.role === 'guest') return { denied: error('ゲストユーザーはプロジェクトを作成できません。', 403, 'FORBIDDEN'), user: null };
   return { denied: null, user };
 }
 

@@ -1,7 +1,7 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json, error } from '#server/http.ts';
-import { projectFallback, requireProject } from '#server/projects.ts';
+import { projectFallback, requireProjectAdmin } from '#server/projects.ts';
 import type { ProjectWebhookRow } from '#server/types.ts';
 import { deliverSingleWebhook } from '#server/webhooks.ts';
 
@@ -10,7 +10,7 @@ export const POST = defineHandler(async (c) => {
   // Only digits name a webhook; anything else is an unknown path under the project.
   if (id === null) return projectFallback(c);
   const { env } = apiContext(c);
-  const { denied, user, project } = await requireProject(c);
+  const { denied, user, project } = await requireProjectAdmin(c);
   if (denied) return denied;
   const whId = Number(id);
   // Id 0 is not an id, and this path needs one.

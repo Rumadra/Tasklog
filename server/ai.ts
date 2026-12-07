@@ -1,7 +1,7 @@
 import { error } from './http.ts';
 import type { Env, OrgSettingsRow } from './types.ts';
 
-/** Workers AI, AI Search and external chat-completions payloads; only the fields read below are relied on. */
+/** Workers AI, AI Search and Chat Completions payloads; only the fields read below are relied on. */
 type AiJson = any;
 
 /** What one LLM call produced: a reply, an upstream error, or AI switched off for the organization. */
@@ -13,71 +13,98 @@ export interface LlmOutcome {
 }
 
 const AI_UNCONFIGURED_MESSAGE =
-  'AIバックエンドが未設定です。Cloudflare Workers にデプロイして Workers AI ([ai] binding = "AI") を有効化するか、「組織設定 > AIアシスタント設定」から外部LLM APIキーを設定してください。';
+  'AIバックエンドが未設定です。Cloudflare Workers にデプロイして Workers AI ([ai] binding = "AI") を有効化するか、「組織設定 > AIアシスタント」で OpenAI 互換 API の API キーを設定してください。';
+
+export const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
 
 /** What the AI features read. Workers AI is bound only where Void can reach Cloudflare, so local runs and tests have none. */
 type AiEnv = Pick<Env, 'WORKERS_AI_MODEL' | 'AI_SEARCH'> & { AI?: Env['AI'] };
 
-export async function callCloudflareOrExternalLLM(
+type AiSettings = Pick<OrgSettingsRow, 'ai_enabled' | 'ai_provider' | 'ai_api_key'>;
+
+/** The backend that answers AI requests: off for the organization, the chosen provider, or null when that provider is not set up. */
+function aiBackend(env: AiEnv, org: AiSettings | null): 'disabled' | 'cloudflare' | 'openai' | null {
+  if (org?.ai_enabled === 0) return 'disabled';
+  if (org?.ai_provider === 'openai') return org.ai_api_key ? 'openai' : null;
+  return env.AI ? 'cloudflare' : null;
+}
+
+/** Whether AI requests get an answer, so the UI shows the AI features only then. */
+export function aiAvailable(env: AiEnv, org: AiSettings | null): boolean {
+  const backend = aiBackend(env, org);
+  return backend === 'cloudflare' || backend === 'openai';
+}
+
+export interface AiRagContext {
+  query: string;
+  allowedProjectKeys: string[];
+}
+
+function chunkProjectKey(chunk: AiJson): string {
+  const metaKey = chunk?.metadata?.project_key ?? chunk?.metadata?.projectKey;
+  if (typeof metaKey === 'string' && metaKey.trim()) return metaKey.trim().toUpperCase();
+  const path = String(chunk?.filename || chunk?.file || chunk?.key || chunk?.source || '').trim();
+  const slash = path.indexOf('/');
+  if (slash > 0) return path.slice(0, slash).toUpperCase();
+  return '';
+}
+
+async function callWorkersAi(
+  ai: Env['AI'],
   env: AiEnv,
-  org: OrgSettingsRow | null,
   systemPrompt: string,
-  userPrompt: string
-): Promise<LlmOutcome | null> {
-  if (org && org.ai_enabled === 0) {
-    return { disabled: true };
-  }
-
-  // 1. Native Cloudflare Workers AI (`[ai] binding = "AI"`) + optional AI Search (`env.AI_SEARCH`)
-  if (env.AI && (!org?.ai_provider || org.ai_provider === 'builtin' || org.ai_provider === 'cloudflare')) {
-    const model = env.WORKERS_AI_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
-    let ragSnippets = '';
-    if (env.AI_SEARCH) {
-      try {
-        const searchRes = await env.AI_SEARCH.search({
-          messages: [{ role: 'user', content: userPrompt.slice(0, 500) }],
-        });
-        const chunks = searchRes?.chunks || searchRes?.data || [];
-        if (chunks.length > 0) {
-          ragSnippets =
-            '\n\n[Cloudflare AI Search 関連ナレッジ]\n' +
-            chunks
-              .slice(0, 3)
-              .map((c: AiJson) => c.text || c.content || '')
-              .join('\n---\n');
-        }
-      } catch (err) {
-        console.error('AI Search query failed:', err);
+  userPrompt: string,
+  rag?: AiRagContext
+): Promise<LlmOutcome> {
+  const model = env.WORKERS_AI_MODEL || '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
+  let ragSnippets = '';
+  const query = rag ? rag.query.trim() : '';
+  const allowed = new Set((rag?.allowedProjectKeys || []).map((k) => k.toUpperCase()));
+  if (env.AI_SEARCH && query && allowed.size > 0) {
+    try {
+      const searchRes = await env.AI_SEARCH.search({
+        messages: [{ role: 'user', content: query.slice(0, 500) }],
+      });
+      const chunks: AiJson[] = (searchRes?.chunks || searchRes?.data || []).filter((chunk: AiJson) =>
+        allowed.has(chunkProjectKey(chunk))
+      );
+      if (chunks.length > 0) {
+        ragSnippets =
+          '\n\n[Cloudflare AI Search 関連ナレッジ]\n' +
+          chunks
+            .slice(0, 3)
+            .map((c: AiJson) => c.text || c.content || '')
+            .join('\n---\n');
       }
+    } catch (err) {
+      console.error('AI Search query failed:', err);
     }
-
-    const aiRes: AiJson = await env.AI.run(
-      model as keyof AiModels,
-      {
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt + ragSnippets },
-        ],
-      } as AiJson
-    );
-    const text = aiRes?.response || aiRes?.choices?.[0]?.message?.content;
-    if (text) return { text: String(text).trim(), provider: 'cloudflare-workers-ai' };
-    return { error: 'Cloudflare Workers AI から有効な応答を取得できませんでした。' };
   }
 
-  // 2. External OpenAI / Gemini / Cloudflare AI Gateway endpoint configured in Org Settings
-  if (!org?.ai_api_key) return null;
+  const aiRes: AiJson = await ai.run(
+    model as keyof AiModels,
+    {
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt + ragSnippets },
+      ],
+    } as AiJson
+  );
+  const text = aiRes?.response || aiRes?.choices?.[0]?.message?.content;
+  if (text) return { text: String(text).trim(), provider: 'cloudflare-workers-ai' };
+  return { error: 'Cloudflare Workers AI から有効な応答を取得できませんでした。' };
+}
 
-  const baseUrl = (org.ai_api_url || 'https://api.openai.com/v1/chat/completions').trim();
-  const model = org.ai_model || 'gpt-4o-mini';
-  const res = await fetch(baseUrl, {
+/** One request in the OpenAI Chat Completions format, which OpenAI and the compatible endpoints of other services accept. */
+async function callChatCompletions(org: OrgSettingsRow, systemPrompt: string, userPrompt: string): Promise<LlmOutcome> {
+  const res = await fetch((org.ai_api_url || OPENAI_CHAT_COMPLETIONS_URL).trim(), {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${org.ai_api_key}`,
     },
     body: JSON.stringify({
-      model,
+      model: org.ai_model || 'gpt-4o-mini',
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },
@@ -94,7 +121,22 @@ export async function callCloudflareOrExternalLLM(
   const data: AiJson = await res.json();
   const content = data?.choices?.[0]?.message?.content;
   if (!content) return { error: '外部AI APIから空の応答が返されました。' };
-  return { text: String(content).trim(), provider: org.ai_provider || 'external' };
+  return { text: String(content).trim(), provider: 'openai' };
+}
+
+/** Asks the organization's AI backend. Returns null when that backend is not set up. */
+export async function callCloudflareOrExternalLLM(
+  env: AiEnv,
+  org: OrgSettingsRow | null,
+  systemPrompt: string,
+  userPrompt: string,
+  rag?: AiRagContext
+): Promise<LlmOutcome | null> {
+  const backend = aiBackend(env, org);
+  if (backend === 'disabled') return { disabled: true };
+  if (backend === 'cloudflare' && env.AI) return callWorkersAi(env.AI, env, systemPrompt, userPrompt, rag);
+  if (backend === 'openai' && org) return callChatCompletions(org, systemPrompt, userPrompt);
+  return null;
 }
 
 export function handleLlmFailure(llm: LlmOutcome | null): Response | null {

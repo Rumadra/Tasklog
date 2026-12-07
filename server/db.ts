@@ -1,6 +1,6 @@
 import { nowSql } from './http.ts';
 import { sendNotificationEmail } from './email.ts';
-import type { EmailSendResult } from './email.ts';
+import type { EmailSendResult, MailChange } from './email.ts';
 import type { Env, ProjectRow, UserRow } from './types.ts';
 
 export interface ActivityInput {
@@ -20,14 +20,24 @@ export interface NotifyInput {
   issueId?: number | null;
   commentId?: number | null;
   activityId?: number | null;
+  /** What happened, for everyone `reasonFor` does not name otherwise: create, update or comment. */
   reason?: string;
+  reasonFor?: (userId: number) => string | undefined;
 }
 
-export interface NotifyAndEmailInput extends Omit<NotifyInput, 'senderId'> {
+export interface NotifyAndEmailInput extends Omit<NotifyInput, 'senderId' | 'reasonFor'> {
   sender?: { id?: number | null; name?: string | null } | null;
+  /** Origin of the request that triggered the notification: the links in the mail point there. */
+  origin: string;
   issueKey?: string;
   summary?: string;
+  description?: string;
   commentText?: string;
+  changes?: MailChange[];
+  /** These users are told they were mentioned, whatever `reason` says. */
+  mentionedIds?: number[];
+  /** The user just made assignee is told so. */
+  assigneeId?: number | null;
 }
 
 export type NotificationEmailOutcome = { userId: number } & EmailSendResult;
@@ -69,24 +79,26 @@ export async function initProjectDefaults(
   creatorId: number | null | undefined,
   projectName: string
 ): Promise<void> {
-  for (const t of DEFAULT_ISSUE_TYPES) {
-    await db
-      .prepare('INSERT INTO issue_types (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
-      .bind(projectId, t.name, t.color, t.display_order)
-      .run();
-  }
-  for (const s of DEFAULT_STATUSES) {
-    await db
-      .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ?, ?)')
-      .bind(projectId, s.name, s.color, s.display_order, s.is_closed)
-      .run();
-  }
+  const stmts: D1PreparedStatement[] = [
+    ...DEFAULT_ISSUE_TYPES.map((t) =>
+      db
+        .prepare('INSERT INTO issue_types (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
+        .bind(projectId, t.name, t.color, t.display_order)
+    ),
+    ...DEFAULT_STATUSES.map((s) =>
+      db
+        .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ?, ?)')
+        .bind(projectId, s.name, s.color, s.display_order, s.is_closed)
+    ),
+  ];
   if (creatorId) {
-    await db
-      .prepare('INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned) VALUES (?, ?, ?, 0)')
-      .bind(projectId, creatorId, 'admin')
-      .run();
+    stmts.push(
+      db
+        .prepare('INSERT OR IGNORE INTO project_members (project_id, user_id, role, pinned) VALUES (?, ?, ?, 0)')
+        .bind(projectId, creatorId, 'admin')
+    );
   }
+  await db.batch(stmts);
   const welcomeContent = `# ${projectName} のWikiへようこそ！
 
 Wikiを利用することで複数のユーザーでドキュメントを編集し、記録を残していくことができます。
@@ -125,7 +137,7 @@ export async function getProjectByKeyOrId(db: D1Database, keyOrId: string | numb
   if (/^\d+$/.test(String(keyOrId))) {
     return db.prepare('SELECT * FROM projects WHERE id = ?').bind(Number(keyOrId)).first<ProjectRow>();
   }
-  return db.prepare('SELECT * FROM projects WHERE UPPER(project_key) = UPPER(?)').bind(String(keyOrId)).first<ProjectRow>();
+  return db.prepare('SELECT * FROM projects WHERE project_key = UPPER(?)').bind(String(keyOrId)).first<ProjectRow>();
 }
 
 export async function recordActivity(
@@ -144,24 +156,50 @@ export async function recordActivity(
 
 export async function notifyUsers(
   db: D1Database,
-  { userIds = [], senderId = null, projectId = null, issueId = null, commentId = null, activityId = null, reason = 'mention' }: NotifyInput
+  {
+    userIds = [],
+    senderId = null,
+    projectId = null,
+    issueId = null,
+    commentId = null,
+    activityId = null,
+    reason = 'mention',
+    reasonFor,
+  }: NotifyInput
 ): Promise<number[]> {
-  const unique = [...new Set(userIds.filter((id) => id && id !== senderId))] as number[];
-  for (const uid of unique) {
-    await db
-      .prepare(
-        `INSERT INTO notifications (user_id, project_id, issue_id, comment_id, activity_id, reason, is_read, sender_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
+  const named = [...new Set(userIds.filter((id) => id && id !== senderId))] as number[];
+  // A notification shows the issue's key and summary, so someone who cannot open the project is not told.
+  const unique =
+    projectId === null
+      ? named
+      : (
+          await db
+            .prepare(
+              `SELECT u.id FROM users u WHERE u.id IN (SELECT value FROM json_each(?)) AND (u.role = 'admin'
+                 OR EXISTS (SELECT 1 FROM project_members pm WHERE pm.project_id = ? AND pm.user_id = u.id))`
+            )
+            .bind(JSON.stringify(named), projectId)
+            .all<{ id: number }>()
+        ).results.map((row) => row.id);
+  if (unique.length > 0) {
+    const now = nowSql();
+    await db.batch(
+      unique.map((uid) =>
+        db
+          .prepare(
+            `INSERT INTO notifications (user_id, project_id, issue_id, comment_id, activity_id, reason, is_read, sender_id, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)`
+          )
+          .bind(uid, projectId, issueId, commentId, activityId, reasonFor?.(uid) ?? reason, senderId, now)
       )
-      .bind(uid, projectId, issueId, commentId, activityId, reason, senderId, nowSql())
-      .run();
+    );
   }
   return unique;
 }
 
 /**
- * Creates in-app notifications AND sends real transactional notification emails
- * (via Cloudflare Email Service or Resend) to recipients who opted into email alerts.
+ * Creates in-app notifications and mails the recipients who opted into email alerts.
+ * Each recipient is told why they hear about it: a mention, being made assignee, or `reason` for everyone else.
  */
 export async function notifyUsersAndEmail(
   env: Env,
@@ -169,16 +207,22 @@ export async function notifyUsersAndEmail(
   {
     userIds = [],
     sender = null,
+    origin,
     projectId = null,
     issueId = null,
     issueKey = '',
     summary = '',
+    description = '',
     commentId = null,
     commentText = '',
+    changes = [],
     activityId = null,
-    reason = 'mention',
+    reason = 'update',
+    mentionedIds = [],
+    assigneeId = null,
   }: NotifyAndEmailInput
 ): Promise<NotificationEmailOutcome[]> {
+  const reasonFor = (uid: number) => (mentionedIds.includes(uid) ? 'mention' : uid === assigneeId ? 'assign' : undefined);
   const recipients = await notifyUsers(env.DB, {
     userIds,
     senderId: sender?.id || null,
@@ -187,27 +231,42 @@ export async function notifyUsersAndEmail(
     commentId,
     activityId,
     reason,
+    reasonFor,
   });
   if (recipients.length === 0) return [];
 
   const sendJob = (async () => {
-    const results: NotificationEmailOutcome[] = [];
-    for (const uid of recipients) {
-      const u = await env.DB.prepare('SELECT email, email_notifications FROM users WHERE id = ?')
-        .bind(uid)
-        .first<Pick<UserRow, 'email' | 'email_notifications'>>();
-      if (!u?.email || u.email_notifications === 0) continue;
-      const r = await sendNotificationEmail(env, env.DB, {
-        toEmail: u.email,
-        issueKey,
-        summary,
-        commentText,
-        actorName: sender?.name || 'Tasklog',
-        reason,
-      });
-      results.push({ userId: uid, ...r });
-    }
-    return results;
+    const [{ results: activeRecipients }, org] = await env.DB.batch([
+      env.DB.prepare(
+        `SELECT id, email, email_notifications FROM users
+         WHERE id IN (SELECT value FROM json_each(?)) AND status = 'active'`
+      ).bind(JSON.stringify(recipients)),
+      env.DB.prepare('SELECT * FROM org_settings WHERE id = 1'),
+    ]);
+    const mailOrg = (org.results[0] as import('./types.ts').OrgSettingsRow | undefined) ?? null;
+    return Promise.all(
+      (activeRecipients as Pick<UserRow, 'id' | 'email' | 'email_notifications'>[])
+        .filter((u) => u.email && u.email_notifications !== 0)
+        .map(async (u) => ({
+          userId: u.id,
+          ...(await sendNotificationEmail(
+            env,
+            env.DB,
+            {
+              toEmail: u.email,
+              origin,
+              issueKey,
+              summary,
+              description,
+              commentText,
+              changes,
+              actorName: sender?.name || 'Tasklog',
+              reason: reasonFor(u.id) ?? reason,
+            },
+            mailOrg
+          )),
+        }))
+    );
   })();
 
   if (ctx && typeof ctx.waitUntil === 'function') {

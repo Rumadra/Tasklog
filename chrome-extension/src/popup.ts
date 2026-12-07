@@ -47,27 +47,39 @@ async function init(): Promise<void> {
   }
 }
 
+function normalizeDomain(raw: string): string {
+  const host = raw
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/.*$/, '');
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(host) ? host : '';
+}
+
+function isAllowedTasklogUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
 openApiLink.addEventListener('click', async (e) => {
   e.preventDefault();
-  const domain = domainEl.value
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
+  const domain = normalizeDomain(domainEl.value);
   if (!domain) {
-    showStatus('先にBacklogドメインを入力してください（例: your-space.backlog.com）', true);
+    showStatus('先に正しいBacklogドメインを入力してください（例: your-space.backlog.com）', true);
     return;
   }
   await chrome.tabs.create({ url: `https://${domain}/EditApiSettings.action` });
 });
 
 btnLoad.addEventListener('click', async () => {
-  const domain = domainEl.value
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
+  const domain = normalizeDomain(domainEl.value);
   const apiKey = apiKeyEl.value.trim();
   if (!domain || !apiKey) {
-    showStatus('BacklogドメインとAPIキーを入力してください。', true);
+    showStatus('BacklogドメインとAPIキーを正しく入力してください。', true);
     return;
   }
   await chrome.storage.local.set({ backlogDomain: domain, backlogApiKey: apiKey });
@@ -120,11 +132,12 @@ btnSelectAll.addEventListener('click', () => {
 });
 
 async function runExport(mode: ExportMode): Promise<void> {
-  const domain = domainEl.value
-    .trim()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
+  const domain = normalizeDomain(domainEl.value);
   const apiKey = apiKeyEl.value.trim();
+  if (!domain || !apiKey) {
+    showStatus('BacklogドメインとAPIキーを正しく入力してください。', true);
+    return;
+  }
   const projectKeys = [...projectListEl.querySelectorAll<HTMLInputElement>('.proj-chk:checked')].map((b) => b.value);
   if (projectKeys.length === 0) {
     showStatus('エクスポートするプロジェクトを1つ以上選択してください。', true);
@@ -133,8 +146,8 @@ async function runExport(mode: ExportMode): Promise<void> {
 
   const tasklogUrl = tasklogUrlEl.value.trim();
   const tasklogApiKey = tasklogApiKeyEl.value.trim();
-  if (mode === 'push' && (!tasklogUrl || !tasklogApiKey)) {
-    showStatus('直接移行するには Tasklog URL と Tasklog APIキー (pk_...) を入力してください。', true);
+  if (mode === 'push' && (!isAllowedTasklogUrl(tasklogUrl) || !tasklogApiKey)) {
+    showStatus('直接移行するには有効な HTTPS の Tasklog URL（または localhost）と APIキー (pk_...) を入力してください。', true);
     return;
   }
 
@@ -162,11 +175,14 @@ async function runExport(mode: ExportMode): Promise<void> {
     });
     if (!res?.ok) throw new Error(res?.error || 'エクスポートに失敗しました');
 
-    if (mode === 'push') {
-      showStatus(`移行完了！${res.projectCount}プロジェクトをTasklogにインポートしました。`);
-    } else {
-      showStatus(`完了！${res.projectCount}プロジェクト（計 ${res.totalIssues}課題）を ${res.filename} に保存しました。`);
-    }
+    const done =
+      mode === 'push'
+        ? `${res.projectCount}プロジェクトをTasklogにインポートしました。`
+        : `${res.projectCount}プロジェクト（計 ${res.totalIssues}課題）を ${res.filename} に保存しました。`;
+    showStatus(
+      res.warnings.length > 0 ? `${done}\n注意 (${res.warnings.length}件):\n${res.warnings.join('\n')}` : done,
+      res.warnings.length > 0
+    );
   } catch (err) {
     showStatus(`エラー: ${(err as Error).message}`, true);
   } finally {

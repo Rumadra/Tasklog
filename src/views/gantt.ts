@@ -1,4 +1,4 @@
-import { api, state, esc, toast, openModal, copyText, avatarHtml, ICONS, formatDateShort, isOverdue, flameIconHtml } from '../api.ts';
+import { api, state, esc, safeColor, toast, openModal, avatarHtml, ICONS, formatDateShort, isOverdue, flameIconHtml } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { renderMarkdown } from '../markdown.ts';
 
@@ -76,7 +76,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           </div>
           <h3 style="margin:0 0 8px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex gap-2 items-center mb-3">
-            <span class="pill pill-status" style="background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span>
+            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
             <span class="text-xs text-muted">担当: ${esc(i.assignee_name || '未設定')}</span>
           </div>
           <div class="text-xs text-muted mb-3">期間: <strong>${esc(formatDateShort(i.start_date) || '未設定')}</strong> 〜 <strong>${esc(formatDateShort(i.due_date) || '未設定')}</strong></div>
@@ -93,9 +93,9 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     }
   }
 
-  function openUndatedModal(undatedIssues: ApiData[]) {
+  function openUndatedModal(undatedIssues: ApiData[], undatedTotal: number) {
     openModal(
-      `開始・期限日が未設定の課題 (${undatedIssues.length}件)`,
+      `開始・期限日が未設定の課題 (${undatedTotal}件${undatedTotal > undatedIssues.length ? `、先頭${undatedIssues.length}件を表示` : ''})`,
       undatedIssues.length
         ? `<div style="max-height:380px;overflow-y:auto;">
             <table class="data-table">
@@ -131,7 +131,11 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
     if (milestoneId) q.set('milestoneId', milestoneId);
     q.set('includeClosed', String(includeClosed));
 
-    const data = await api(`/api/gantt?${q.toString()}`);
+    // With every project chip removed the chart shows nothing, not every project.
+    const data =
+      isCrossProject && selectedProjects.length === 0
+        ? { issues: [], undatedIssues: [], undatedCount: 0, milestones: [], truncated: false }
+        : await api(`/api/gantt?${q.toString()}`);
     const allIssues = data.issues || [];
     const datedIssues = allIssues.filter((i: ApiData) => i.start_date || i.due_date);
     const undatedIssues = data.undatedIssues || [];
@@ -266,7 +270,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         leftRowsHtml += `
           <div class="gantt-row ${isChild ? 'is-child' : ''}" data-row-key="${esc(iss.issue_key)}" style="padding:0 10px 0 ${isChild ? '22px' : '12px'};gap:8px;cursor:pointer;">
             <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-              <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:#00836b;font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
+              <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:var(--link);font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
             </span>
             <span style="width:28px;flex-shrink:0;display:flex;justify-content:center;">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
             <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;background:${esc(iss.status_color || '#ed8077')}">${esc(iss.status_name || '')}</span>
@@ -287,10 +291,6 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         <button type="button" class="bl-section-title" id="g-toggle-filter">
           <span>${filterOpen ? '⌃' : '⌄'}</span> ${isCrossProject ? 'ガントチャート（プロジェクト横断）' : 'ガントチャート'}
         </button>
-        <div class="flex gap-2">
-          <button type="button" class="btn-pill" id="g-copy-url">${ICONS.link} 短いURL</button>
-          ${projectKey ? `<button type="button" class="btn-pill" id="g-save-filter">${ICONS.filterPlus} 検索条件を保存</button>` : ''}
-        </div>
       </div>
 
       <div style="${filterOpen ? '' : 'display:none;'}" class="mb-3">
@@ -355,7 +355,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               <label>開始日</label>
               <input class="form-control" type="date" id="g-start-date" value="${esc(formatYmd(rangeStart))}" style="width:142px;height:32px;" />
             </div>
-            <button type="button" class="btn btn-sm" id="g-today" style="height:32px;color:#00836b;">今日</button>
+            <button type="button" class="btn btn-sm" id="g-today" style="height:32px;color:var(--link);">今日</button>
             <button type="button" class="icon-btn" id="g-prev" title="前へ">‹</button>
             <button type="button" class="icon-btn" id="g-next" title="次へ">›</button>
             <div class="filter-field">
@@ -384,6 +384,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
         </div>
       </div>
 
+      ${data.truncated ? `<div class="text-sm" style="background:#fff9db;border:1px solid #ead88b;border-radius:4px;padding:8px 12px;margin-bottom:8px;color:#5c4d00;">表示できる課題の上限 (${datedIssues.length}件) を超えています。絞り込み条件を追加してください。</div>` : ''}
       ${
         datedIssues.length === 0
           ? `<div style="background:#fff9db;border:1px solid #ead88b;border-radius:4px;padding:18px 22px;color:#5c4d00;font-size:13px;">
@@ -435,23 +436,6 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       filterOpen = !filterOpen;
       load();
     };
-    container.querySelector<HTMLElement>('#g-copy-url')!.onclick = () => {
-      copyText(location.href);
-      toast('ガントチャートURLをコピーしました');
-    };
-    const saveF = container.querySelector<HTMLElement>('#g-save-filter');
-    if (saveF && meta) {
-      saveF.onclick = async () => {
-        const name = prompt('保存するフィルタ名');
-        if (!name) return;
-        await api('/api/filters', {
-          method: 'POST',
-          body: { name, project_id: meta.project.id, query: { issueTypeId, categoryId, milestoneId, assigneeId } },
-        });
-        toast(`フィルタ「${name}」を保存しました`);
-      };
-    }
-
     container.querySelector<HTMLInputElement>('#g-start-date')!.onchange = (e: Event) => {
       const parsed = parseYmd((e.target as HTMLInputElement).value);
       if (parsed) {
@@ -479,7 +463,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
       grouping = (e.target as HTMLSelectElement).value;
       load();
     };
-    container.querySelector<HTMLElement>('#g-undated-btn')!.onclick = () => openUndatedModal(undatedIssues);
+    container.querySelector<HTMLElement>('#g-undated-btn')!.onclick = () => openUndatedModal(undatedIssues, data.undatedCount || 0);
 
     const bindOpt = (sel: string, setter: (v: string) => void) => {
       const el = container.querySelector<HTMLSelectElement>(sel);

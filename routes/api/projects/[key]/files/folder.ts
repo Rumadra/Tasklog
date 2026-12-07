@@ -2,13 +2,15 @@ import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { normalizeFolder } from '#server/files.ts';
 import { json, error, parseBody, nowSql } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
+import { featureDisabled, requireProject } from '#server/projects.ts';
 
 // Create folder
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user, project } = await requireProject(c);
   if (denied) return denied;
+  const off = featureDisabled(project, 'files');
+  if (off) return off;
 
   const body = await parseBody(request);
   const name = String(body.name || '')

@@ -2,8 +2,9 @@ import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
 import { apiContext, apiNotFound, rawParam } from '#server/context.ts';
 import { recordActivity, trackRecent } from '#server/db.ts';
+import { deleteStoredFiles } from '#server/files.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
+import { featureDisabled, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { AttachmentRow, AuthUser, ProjectRow, UserRow, WikiRevisionRow, WikiRow } from '#server/types.ts';
 
@@ -15,11 +16,26 @@ async function requireWiki(c: CloudContext): Promise<WikiGuard> {
   const { env } = apiContext(c);
   const guard = await requireProject(c);
   if (guard.denied) return { ...guard, wiki: null };
+  const off = featureDisabled(guard.project, 'wiki');
+  if (off) return { denied: off, user: null, project: null, wiki: null };
 
-  const wikiParam = decodeURIComponent(rawParam(c, 'wiki'));
-  const wiki = await (/^\d+$/.test(wikiParam)
-    ? env.DB.prepare('SELECT * FROM wikis WHERE project_id = ? AND id = ?').bind(guard.project.id, Number(wikiParam)).first<WikiRow>()
-    : env.DB.prepare('SELECT * FROM wikis WHERE project_id = ? AND name = ?').bind(guard.project.id, wikiParam).first<WikiRow>());
+  let wikiParam: string;
+  try {
+    wikiParam = decodeURIComponent(rawParam(c, 'wiki'));
+  } catch {
+    return { denied: error('Wikiページが見つかりません', 404), user: null, project: null, wiki: null };
+  }
+  // A page is named first; a number that names no page is taken as a page id.
+  const byName = await env.DB.prepare('SELECT * FROM wikis WHERE project_id = ? AND name = ?')
+    .bind(guard.project.id, wikiParam)
+    .first<WikiRow>();
+  const wiki =
+    byName ??
+    (/^\d+$/.test(wikiParam)
+      ? await env.DB.prepare('SELECT * FROM wikis WHERE project_id = ? AND id = ?')
+          .bind(guard.project.id, Number(wikiParam))
+          .first<WikiRow>()
+      : null);
   if (!wiki) return { denied: error('Wikiページが見つかりません', 404), user: null, project: null, wiki: null };
   return { ...guard, wiki };
 }
@@ -63,6 +79,12 @@ export const PATCH = defineHandler(async (c) => {
 
   const body = await parseBody(request);
   const nextName = body.name !== undefined ? String(body.name).trim() || wiki.name : wiki.name;
+  if (nextName !== wiki.name) {
+    const dup = await env.DB.prepare('SELECT 1 FROM wikis WHERE project_id = ? AND name = ? AND id != ?')
+      .bind(project.id, nextName, wiki.id)
+      .first();
+    if (dup) return error('同じ名前のWikiページが既にあります', 409);
+  }
   const nextContent = body.content !== undefined ? String(body.content) : wiki.content;
   const nextTags: string[] =
     body.tags !== undefined
@@ -107,6 +129,7 @@ export const DELETE = defineHandler(async (c) => {
   const { denied, wiki } = await requireWiki(c);
   if (denied) return denied;
 
+  await deleteStoredFiles(env, 'wiki_id = ?', [wiki.id]);
   await env.DB.prepare('DELETE FROM wikis WHERE id = ?').bind(wiki.id).run();
   return json({ ok: true });
 });

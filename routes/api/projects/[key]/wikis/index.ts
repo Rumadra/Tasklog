@@ -2,7 +2,8 @@ import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
 import { recordActivity } from '#server/db.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
-import { requireProject } from '#server/projects.ts';
+import { claimInlineAttachments } from '#server/files.ts';
+import { featureDisabled, requireProject } from '#server/projects.ts';
 import { dispatchProjectWebhooks } from '#server/webhooks.ts';
 import type { WikiRow } from '#server/types.ts';
 
@@ -16,17 +17,25 @@ export const GET = defineHandler(async (c) => {
   const { env, url } = apiContext(c);
   const { denied, project } = await requireProject(c);
   if (denied) return denied;
+  const off = featureDisabled(project, 'wiki');
+  if (off) return off;
 
   const q = (url.searchParams.get('q') || '').trim();
   const tag = (url.searchParams.get('tag') || '').trim();
 
   let sql = `SELECT w.id, w.project_id, w.name, w.tags_json, w.version, w.created_at, w.updated_at,
                       u.name as updated_by_name,
-                      (SELECT COUNT(*) FROM stars s WHERE s.target_type = 'wiki' AND s.target_id = w.id) as star_count
+                      COALESCE(sc.star_count, 0) as star_count
                FROM wikis w
                LEFT JOIN users u ON u.id = w.updated_by
+               LEFT JOIN (
+                 SELECT target_id, COUNT(*) as star_count
+                   FROM stars
+                   WHERE target_type = 'wiki' AND target_id IN (SELECT id FROM wikis WHERE project_id = ?)
+                   GROUP BY target_id
+               ) sc ON sc.target_id = w.id
                WHERE w.project_id = ?`;
-  const params: (string | number)[] = [project.id];
+  const params: (string | number)[] = [project.id, project.id];
   if (q) {
     sql += ' AND (w.name LIKE ? OR w.content LIKE ?)';
     params.push(`%${q}%`, `%${q}%`);
@@ -37,17 +46,17 @@ export const GET = defineHandler(async (c) => {
   }
   sql += " ORDER BY CASE WHEN w.name = 'Home' THEN 0 ELSE 1 END, w.name ASC";
 
-  const { results } = await env.DB.prepare(sql)
-    .bind(...params)
-    .all<WikiListItem>();
-  const allWikis = results.map((w) => ({ ...w, tags: safeJsonParse(w.tags_json, []) }));
+  const needsFullTagScan = Boolean(q || tag);
+  const stmts: D1PreparedStatement[] = [env.DB.prepare(sql).bind(...params)];
+  if (needsFullTagScan) {
+    stmts.push(env.DB.prepare('SELECT tags_json FROM wikis WHERE project_id = ?').bind(project.id));
+  }
+  const batchRes = await env.DB.batch(stmts);
+  const allWikis = (batchRes[0].results as WikiListItem[]).map((w) => ({ ...w, tags: safeJsonParse(w.tags_json, []) }));
+  const tagSource: Pick<WikiRow, 'tags_json'>[] = needsFullTagScan ? (batchRes[1].results as Pick<WikiRow, 'tags_json'>[]) : allWikis;
 
-  // Tag counts across all wikis in project
-  const { results: tagRows } = await env.DB.prepare('SELECT tags_json FROM wikis WHERE project_id = ?')
-    .bind(project.id)
-    .all<Pick<WikiRow, 'tags_json'>>();
   const tagCounts: Record<string, number> = {};
-  for (const r of tagRows) {
+  for (const r of tagSource) {
     for (const t of safeJsonParse(r.tags_json, [])) {
       tagCounts[t] = (tagCounts[t] || 0) + 1;
     }
@@ -63,6 +72,8 @@ export const POST = defineHandler(async (c) => {
   const { request, env, ctx } = apiContext(c);
   const { denied, user, project } = await requireProject(c);
   if (denied) return denied;
+  const off = featureDisabled(project, 'wiki');
+  if (off) return off;
 
   const body = await parseBody(request);
   const name = String(body.name || '').trim();
@@ -88,6 +99,7 @@ export const POST = defineHandler(async (c) => {
     .run();
 
   const wikiId = res.meta.last_row_id;
+  await claimInlineAttachments(env.DB, { projectId: project.id, userId: user.id, text: String(body.content || ''), wikiId });
   await env.DB.prepare('INSERT INTO wiki_revisions (wiki_id, version, name, content, updated_by, created_at) VALUES (?, 1, ?, ?, ?, ?)')
     .bind(wikiId, name, String(body.content || ''), user.id, now)
     .run();

@@ -32,12 +32,26 @@
         "tasklog/require-route-auth": [
           "error",
           {
-            "guards": ["requireAuth", "requireAdmin", "requireProject", "requireIssue", "projectFallback"],
+            "guards": [
+              "requireAuth",
+              "requireAdmin",
+              "requireNonGuest",
+              "requireProject",
+              "requireProjectAdmin",
+              "requireIssue",
+              "projectFallback",
+              "requireScimToken",
+              "requireAttachment"
+            ],
             "publicRoutes": [
               "routes/api/[...path].ts",
+              "routes/api/auth/invite.ts",
               "routes/api/auth/login.ts",
               "routes/api/auth/logout.ts",
               "routes/api/auth/me.ts",
+              "routes/api/auth/mfa.ts",
+              "routes/api/auth/password-reset/confirm.ts",
+              "routes/api/auth/password-reset/index.ts",
               "routes/api/auth/register.ts",
               "routes/api/auth/sso/callback.ts",
               "routes/api/auth/sso/login.ts",
@@ -45,7 +59,6 @@
               "routes/api/docs.ts",
               "routes/api/health.ts",
               "routes/api/openapi.json.ts",
-              "routes/api/scim/v2/Users.ts",
               "routes/api/webhooks/github.ts"
             ]
           }

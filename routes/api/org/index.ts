@@ -1,153 +1,213 @@
 import { defineHandler } from 'void';
+import { aiAvailable } from '#server/ai.ts';
 import { recordAuditLog } from '#server/audit.ts';
-import { requireAuth, requireAdmin } from '#server/auth.ts';
+import { requireAdmin } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
+import { getClientIp, invalidIpRules, ipAllowed } from '#server/ip-guard.ts';
 import type { OrgSettingsRow } from '#server/types.ts';
 
-// Organization Settings: GET / PATCH /api/org
+/** A request field turned into the value to store, left as stored (`keep`), or refused with a message. */
+type Parsed = { value: string | number } | { keep: true } | { error: string };
+type Parser = (value: unknown, key: string) => Parsed;
+
+const flag: Parser = (v, key) =>
+  typeof v === 'boolean' || v === 0 || v === 1 ? { value: v ? 1 : 0 } : { error: `${key} は true か false で指定してください` };
+
+const text: Parser = (v) => ({ value: String(v ?? '').trim() });
+
+const httpUrl: Parser = (v, key) => {
+  const s = String(v ?? '').trim();
+  if (!s) return { value: '' };
+  return URL.canParse(s) && /^https?:$/.test(new URL(s).protocol) ? { value: s } : { error: `${key} は http(s) の URL で指定してください` };
+};
+
+/**
+ * An identity provider URL. It must be https, except on this machine's loopback address: the ID token is trusted
+ * because it arrives over TLS from the token endpoint (OpenID Connect Core 3.1.3.7), and a local test IdP has no TLS.
+ */
+const tlsUrl: Parser = (v, key) => {
+  const s = String(v ?? '').trim();
+  if (!s) return { value: '' };
+  const url = URL.canParse(s) ? new URL(s) : null;
+  const loopback = url?.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  return url?.protocol === 'https:' || loopback ? { value: s } : { error: `${key} は https の URL で指定してください` };
+};
+
+const intRange =
+  (min: number, max: number): Parser =>
+  (v, key) => {
+    const n = typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : v;
+    return typeof n === 'number' && Number.isInteger(n) && n >= min && n <= max
+      ? { value: n }
+      : { error: `${key} は ${min} から ${max} の整数で指定してください` };
+  };
+
+const oneOf =
+  (...allowed: string[]): Parser =>
+  (v, key) =>
+    typeof v === 'string' && allowed.includes(v)
+      ? { value: v }
+      : { error: `${key} は ${allowed.join(' / ')} のいずれかで指定してください` };
+
+/** A stored credential: an empty value keeps the one already saved, since the API never sends it back. */
+const secret: Parser = (v) => {
+  const s = String(v ?? '').trim();
+  return s ? { value: s } : { keep: true };
+};
+
+function listOf(v: unknown): string[] {
+  const items = Array.isArray(v) ? v.map(String) : String(v ?? '').split(/[\n,]/);
+  return [...new Set(items.map((s) => s.trim()).filter(Boolean))];
+}
+
+const ipList: Parser = (v) => {
+  const rules = listOf(v);
+  const invalid = invalidIpRules(rules);
+  return invalid.length
+    ? { error: `IPアドレスまたはCIDRとして読めない行があります: ${invalid.join(', ')}` }
+    : { value: JSON.stringify(rules) };
+};
+
+const domainList: Parser = (v) => ({ value: JSON.stringify(listOf(v)) });
+
+/** Every field PATCH accepts, keyed by its request name, with the column it is stored in when that differs. */
+const FIELDS: Record<string, { parse: Parser; column?: keyof OrgSettingsRow }> = {
+  ip_restriction_enabled: { parse: flag },
+  allowed_ips: { parse: ipList, column: 'allowed_ips_json' },
+  require_mfa: { parse: flag },
+  session_timeout_days: { parse: intRange(1, 365) },
+  password_min_length: { parse: intRange(6, 32) },
+  sso_enabled: { parse: flag },
+  sso_enforce: { parse: flag },
+  sso_provider_name: { parse: text },
+  sso_issuer: { parse: tlsUrl },
+  sso_login_url: { parse: tlsUrl },
+  sso_token_url: { parse: tlsUrl },
+  sso_userinfo_url: { parse: tlsUrl },
+  sso_client_id: { parse: text },
+  sso_client_secret: { parse: secret },
+  scim_enabled: { parse: flag },
+  email_provider: { parse: text },
+  resend_api_key: { parse: secret },
+  resend_from: { parse: text },
+  email_restrict_content: { parse: flag },
+  email_hide_issue_body: { parse: flag },
+  email_hide_comment_body: { parse: flag },
+  email_allowed_domains: { parse: domainList, column: 'email_allowed_domains_json' },
+  ai_enabled: { parse: flag },
+  ai_provider: { parse: oneOf('cloudflare', 'openai') },
+  ai_api_url: { parse: httpUrl },
+  ai_model: { parse: text },
+  ai_api_key: { parse: secret },
+};
+
+/** What OpenID Connect sign-in needs before SSO can be switched on. */
+const SSO_REQUIRED_FIELDS = {
+  sso_issuer: 'Issuer',
+  sso_login_url: '認可エンドポイント',
+  sso_token_url: 'トークンエンドポイント',
+  sso_client_id: 'Client ID',
+} as const;
+
+/** The settings as the organization screen reads them. Credentials are reported only as set or not. */
+function orgView(row: OrgSettingsRow) {
+  return {
+    ip_restriction_enabled: row.ip_restriction_enabled,
+    allowed_ips: safeJsonParse(row.allowed_ips_json, []),
+    require_mfa: row.require_mfa,
+    session_timeout_days: row.session_timeout_days,
+    password_min_length: row.password_min_length,
+    sso_enabled: row.sso_enabled,
+    sso_enforce: row.sso_enforce,
+    sso_provider_name: row.sso_provider_name || '',
+    sso_issuer: row.sso_issuer || '',
+    sso_login_url: row.sso_login_url || '',
+    sso_token_url: row.sso_token_url || '',
+    sso_userinfo_url: row.sso_userinfo_url || '',
+    sso_client_id: row.sso_client_id || '',
+    has_sso_client_secret: !!row.sso_client_secret,
+    scim_enabled: row.scim_enabled,
+    has_scim_token: !!row.scim_token_hash,
+    scim_token_prefix: row.scim_token_prefix || '',
+    email_provider: row.email_provider,
+    has_resend_api_key: !!row.resend_api_key,
+    resend_from: row.resend_from,
+    email_restrict_content: row.email_restrict_content,
+    email_hide_issue_body: row.email_hide_issue_body,
+    email_hide_comment_body: row.email_hide_comment_body,
+    email_allowed_domains: safeJsonParse(row.email_allowed_domains_json, []),
+    ai_enabled: row.ai_enabled,
+    ai_provider: row.ai_provider,
+    ai_api_url: row.ai_api_url || '',
+    ai_model: row.ai_model || '',
+    has_ai_api_key: !!row.ai_api_key,
+    updated_at: row.updated_at,
+  };
+}
+
+function loadOrg(db: D1Database): Promise<OrgSettingsRow | null> {
+  return db.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
+}
+
+/** The settings, the address this request comes from (what the IP allowlist must keep), and whether AI answers. */
 export const GET = defineHandler(async (c) => {
-  const { env } = apiContext(c);
-  const { denied } = requireAuth(c.get('currentUser'));
+  const { request, env } = apiContext(c);
+  const { denied } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
-  const row = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
+  const row = await loadOrg(env.DB);
   if (!row) return error('組織設定が見つかりません', 404);
-  return json({
-    org: {
-      ...row,
-      ai_api_key: '',
-      has_ai_api_key: !!(row.ai_api_key && row.ai_api_key.length > 0),
-      resend_api_key: '',
-      has_resend_api_key: !!(row.resend_api_key && row.resend_api_key.length > 0),
-      sso_client_secret: '',
-      has_sso_client_secret: !!(row.sso_client_secret && row.sso_client_secret.length > 0),
-      scim_token_hash: '',
-      has_scim_token: !!(row.scim_token_hash && row.scim_token_hash.length > 0),
-      allowed_ips: safeJsonParse(row.allowed_ips_json, []),
-      email_allowed_domains: safeJsonParse(row.email_allowed_domains_json, []),
-    },
-  });
+  return json({ org: orgView(row), client_ip: getClientIp(request), ai_available: aiAvailable(env, row) });
 });
 
 export const PATCH = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
+  const row = await loadOrg(env.DB);
+  if (!row) return error('組織設定が見つかりません', 404);
   const body = await parseBody(request);
-  const updates: string[] = [];
-  const params: (string | number)[] = [];
 
-  const textCols = [
-    'org_name',
-    'org_domain',
-    'industry',
-    'timezone',
-    'sso_protocol',
-    'sso_provider_name',
-    'sso_entity_id',
-    'sso_login_url',
-    'sso_certificate',
-    'sso_client_id',
-    'sso_token_url',
-    'sso_userinfo_url',
-    'email_provider',
-    'ai_provider',
-    'ai_api_url',
-    'ai_model',
-  ];
-  for (const c of textCols) {
-    if (body[c] !== undefined) {
-      updates.push(`${c} = ?`);
-      params.push(String(body[c]));
+  const updates = new Map<string, string | number>();
+  for (const [key, { parse, column }] of Object.entries(FIELDS)) {
+    if (body[key] === undefined) continue;
+    const parsed = parse(body[key], key);
+    if ('error' in parsed) return error(parsed.error, 400, 'INVALID_SETTING');
+    if ('value' in parsed) updates.set(column ?? key, parsed.value);
+  }
+  const merged: OrgSettingsRow = { ...row, ...Object.fromEntries(updates) };
+
+  if (merged.ip_restriction_enabled) {
+    const clientIp = getClientIp(request);
+    if (!ipAllowed(safeJsonParse(merged.allowed_ips_json, []), clientIp)) {
+      return error(
+        `この設定を保存すると、いま接続している IP アドレス (${clientIp}) からもアクセスできなくなります。許可リストに含めてから有効にしてください。`,
+        409,
+        'IP_LOCKOUT'
+      );
     }
   }
-  if (body.ai_api_key !== undefined && String(body.ai_api_key).trim() !== '') {
-    updates.push('ai_api_key = ?');
-    params.push(String(body.ai_api_key).trim());
-  }
-  if (body.resend_api_key !== undefined && String(body.resend_api_key).trim() !== '') {
-    updates.push('resend_api_key = ?');
-    params.push(String(body.resend_api_key).trim());
-  }
-  if (body.sso_client_secret !== undefined && String(body.sso_client_secret).trim() !== '') {
-    updates.push('sso_client_secret = ?');
-    params.push(String(body.sso_client_secret).trim());
-  }
-  const boolCols = [
-    'ip_restriction_enabled',
-    'require_mfa',
-    'sso_enabled',
-    'sso_enforce',
-    'scim_enabled',
-    'email_restrict_content',
-    'email_hide_issue_body',
-    'email_hide_comment_body',
-    'email_hide_attachments',
-    'ai_enabled',
-  ];
-  for (const c of boolCols) {
-    if (body[c] !== undefined) {
-      updates.push(`${c} = ?`);
-      params.push(body[c] ? 1 : 0);
-    }
-  }
-  const intCols = ['session_timeout_days', 'password_min_length'];
-  for (const c of intCols) {
-    if (body[c] !== undefined) {
-      updates.push(`${c} = ?`);
-      params.push(Number(body[c]) || 8);
-    }
-  }
-  if (body.allowed_ips !== undefined) {
-    const list = Array.isArray(body.allowed_ips)
-      ? body.allowed_ips
-      : String(body.allowed_ips)
-          .split(/[\n,]/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-    updates.push('allowed_ips_json = ?');
-    params.push(JSON.stringify(list));
-  }
-  if (body.email_allowed_domains !== undefined) {
-    const list = Array.isArray(body.email_allowed_domains)
-      ? body.email_allowed_domains
-      : String(body.email_allowed_domains)
-          .split(/[\n,]/)
-          .map((s) => s.trim())
-          .filter(Boolean);
-    updates.push('email_allowed_domains_json = ?');
-    params.push(JSON.stringify(list));
+  // Enforcement without SSO would leave members no way in, so switching SSO off switches it off too.
+  if (!merged.sso_enabled && merged.sso_enforce) updates.set('sso_enforce', 0);
+  const missingForSso = Object.entries(SSO_REQUIRED_FIELDS)
+    .filter(([column]) => !merged[column as keyof typeof SSO_REQUIRED_FIELDS])
+    .map(([, label]) => label);
+  const touchesSso = Object.keys(body).some((key) => key.startsWith('sso_'));
+  if (merged.sso_enabled && touchesSso && missingForSso.length) {
+    return error(`SSO を有効にするには ${missingForSso.join('、')} を入力してください。`, 400, 'SSO_INCOMPLETE');
   }
 
-  if (updates.length > 0) {
-    updates.push('updated_at = ?');
-    params.push(nowSql());
-    await env.DB.prepare(`UPDATE org_settings SET ${updates.join(', ')} WHERE id = 1`)
-      .bind(...params)
+  // The forms send every field; the audit log names only the settings whose value changed.
+  const current = new Map<string, unknown>(Object.entries(row));
+  for (const [column, value] of updates) {
+    if (current.get(column) === value) updates.delete(column);
+  }
+  if (updates.size > 0) {
+    const columns = [...updates.keys()];
+    await env.DB.prepare(`UPDATE org_settings SET ${columns.map((col) => `${col} = ?`).join(', ')}, updated_at = ? WHERE id = 1`)
+      .bind(...updates.values(), nowSql())
       .run();
-    await recordAuditLog(env.DB, {
-      user,
-      action: '組織設定を更新',
-      category: 'org',
-      target: Object.keys(body).join(', '),
-      request,
-    });
+    await recordAuditLog(env.DB, { user, action: '組織設定を更新', category: 'org', target: columns.join(', '), request });
   }
-
-  const updated = (await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>())!;
-  return json({
-    org: {
-      ...updated,
-      ai_api_key: '',
-      has_ai_api_key: !!(updated.ai_api_key && updated.ai_api_key.length > 0),
-      resend_api_key: '',
-      has_resend_api_key: !!(updated.resend_api_key && updated.resend_api_key.length > 0),
-      sso_client_secret: '',
-      has_sso_client_secret: !!(updated.sso_client_secret && updated.sso_client_secret.length > 0),
-      scim_token_hash: '',
-      has_scim_token: !!(updated.scim_token_hash && updated.scim_token_hash.length > 0),
-      allowed_ips: safeJsonParse(updated.allowed_ips_json, []),
-      email_allowed_domains: safeJsonParse(updated.email_allowed_domains_json, []),
-    },
-  });
+  return json({ org: orgView((await loadOrg(env.DB)) ?? row) });
 });

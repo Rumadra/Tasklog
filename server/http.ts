@@ -80,6 +80,10 @@ export function sanitizeProjectKey(raw: unknown): string {
     .slice(0, 20);
 }
 
+export function isValidHexColor(value: unknown): value is string {
+  return typeof value === 'string' && /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(value);
+}
+
 /** Parsed JSON columns are untyped; callers check the shape they need. */
 export function safeJsonParse(str: unknown, fallback: any): any {
   if (str == null || str === '') return fallback;

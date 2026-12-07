@@ -51,25 +51,90 @@ async function waitForRateLimitReset(res: Response): Promise<void> {
   if (before) await setProgress(before);
 }
 
-async function exportSingleProject(domain: string, apiKey: string, projectKey: string, includeComments: boolean) {
+/** Backlog's change log fields as Tasklog records them; Tasklog reads `status_id` entries for its burndown chart. */
+const CHANGE_LOG_FIELDS: Record<string, { field: string; label: string }> = {
+  status: { field: 'status_id', label: '状態' },
+  assigner: { field: 'assignee_id', label: '担当者' },
+  issueType: { field: 'issue_type_id', label: '種別' },
+  priority: { field: 'priority_id', label: '優先度' },
+  resolution: { field: 'resolution_id', label: '完了理由' },
+  summary: { field: 'summary', label: '件名' },
+  description: { field: 'description', label: '詳細' },
+  component: { field: 'category_id', label: 'カテゴリー' },
+  milestone: { field: 'milestone_id', label: 'マイルストーン' },
+  startDate: { field: 'start_date', label: '開始日' },
+  limitDate: { field: 'due_date', label: '期限日' },
+  estimatedHours: { field: 'estimated_hours', label: '予定時間' },
+  actualHours: { field: 'actual_hours', label: '実績時間' },
+  parentIssue: { field: 'parent_issue_id', label: '親課題' },
+};
+
+/** Issues read per project; past it the export says so instead of stopping silently. */
+const MAX_ISSUES = 20000;
+
+const backlogTime = (raw: unknown) =>
+  String(raw || '')
+    .replace('T', ' ')
+    .slice(0, 19);
+
+/** Every comment of an issue, oldest first; Backlog returns at most 100 per request. */
+async function allComments(domain: string, apiKey: string, issueId: number): Promise<ApiJson[]> {
+  const comments: ApiJson[] = [];
+  for (let lastId = 0; ;) {
+    const res: ApiJson = await backlogGet(domain, `/issues/${issueId}/comments?count=100&order=asc&minId=${lastId}`, apiKey);
+    const batch: ApiJson[] = Array.isArray(res) ? res : [];
+    // Whether minId is inclusive or not, only comments after the last one seen are new.
+    const fresh = batch.filter((c) => c.id > lastId);
+    comments.push(...fresh);
+    if (fresh.length === 0 || batch.length < 100) return comments;
+    lastId = fresh[fresh.length - 1].id;
+  }
+}
+
+async function exportSingleProject(domain: string, apiKey: string, projectKey: string, includeComments: boolean, warnings: string[]) {
   await setProgress({ stage: `${projectKey}: プロジェクト設定を取得中...`, pct: 10 });
-  const [proj, types, statuses, categories, versions, wikiList] = await Promise.all([
+  const [proj, types, statuses, categories, versions, wikiList, members] = await Promise.all([
     backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}`, apiKey),
     backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}/issueTypes`, apiKey),
     backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}/statuses`, apiKey),
     backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}/categories`, apiKey),
     backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}/versions`, apiKey),
-    backlogGet(domain, `/wikis?projectIdOrKey=${encodeURIComponent(projectKey)}`, apiKey).catch(() => []),
+    backlogGet(domain, `/wikis?projectIdOrKey=${encodeURIComponent(projectKey)}`, apiKey).catch((err: Error) => {
+      warnings.push(`${projectKey}: Wikiの一覧を取得できなかったため、Wikiはエクスポートしていません（${err.message}）`);
+      return [];
+    }),
+    backlogGet(domain, `/projects/${encodeURIComponent(projectKey)}/users`, apiKey),
   ]);
+
+  // Everyone the bundle names: Tasklog links them to its users by email address.
+  const users = new Map<string, BundleUser>();
+  const userRef = (u: ApiJson): string | null => {
+    if (!u?.id) return null;
+    const ref = String(u.id);
+    if (!users.has(ref)) {
+      users.set(ref, {
+        ref,
+        name: u.name || u.userId || ref,
+        email: String(u.mailAddress || '').toLowerCase(),
+        role: u.roleType === 5 || u.roleType === 6 ? 'guest' : 'member',
+      });
+    }
+    return ref;
+  };
+  for (const m of members || []) userRef(m);
 
   // Paginate ALL issues
   const allIssues: ApiJson[] = [];
-  for (let offset = 0; offset < 20000; offset += 100) {
+  for (let offset = 0; offset < MAX_ISSUES; offset += 100) {
     await setProgress({ stage: `${projectKey}: 課題を取得中 (${allIssues.length}件)...`, pct: 30 });
     const batch = await backlogGet(domain, `/issues?projectId[]=${proj.id}&count=100&offset=${offset}&sort=created&order=asc`, apiKey);
     if (!Array.isArray(batch) || batch.length === 0) break;
     allIssues.push(...batch);
     if (batch.length < 100) break;
+  }
+
+  if (allIssues.length >= MAX_ISSUES) {
+    warnings.push(`${projectKey}: 課題は作成日の古い順に${MAX_ISSUES}件までをエクスポートしました。それより新しい課題は含まれていません`);
   }
 
   // Map Backlog issue id -> issueKey so parent/child links survive migration!
@@ -78,23 +143,26 @@ async function exportSingleProject(domain: string, apiKey: string, projectKey: s
   const issues: ApiJson[] = [];
   for (let idx = 0; idx < allIssues.length; idx++) {
     const i = allIssues[idx];
-    let comments: { content: string; author: string; created_at: string }[] = [];
+    let comments: { content: string; change_log: unknown[]; author: string; author_ref: string | null; created_at: string }[] = [];
     if (includeComments) {
       if (idx % 10 === 0) {
         const pct = 35 + Math.round((idx / Math.max(1, allIssues.length)) * 45);
         await setProgress({ stage: `${projectKey}: コメント取得中 (${idx + 1}/${allIssues.length})...`, pct });
       }
       try {
-        const cm = await backlogGet(domain, `/issues/${i.id}/comments?count=100&order=asc`, apiKey);
-        comments = (cm || [])
-          .filter((c: ApiJson) => c.content)
+        comments = (await allComments(domain, apiKey, i.id))
           .map((c: ApiJson) => ({
-            content: c.content,
+            content: c.content || '',
+            change_log: (c.changeLog || [])
+              .filter((l: ApiJson) => CHANGE_LOG_FIELDS[l.field])
+              .map((l: ApiJson) => ({ ...CHANGE_LOG_FIELDS[l.field], old: l.originalValue ?? '', new: l.newValue ?? '' })),
             author: c.createdUser?.name || '',
-            created_at: (c.created || '').replace('T', ' ').slice(0, 19),
-          }));
+            author_ref: userRef(c.createdUser),
+            created_at: backlogTime(c.created),
+          }))
+          .filter((c) => c.content || c.change_log.length > 0);
       } catch (err) {
-        console.warn(`Skipped the comments of issue ${i.id}:`, err);
+        warnings.push(`${i.issueKey}: コメントを取得できませんでした（${(err as Error).message}）`);
       }
     }
 
@@ -108,18 +176,27 @@ async function exportSingleProject(domain: string, apiKey: string, projectKey: s
       status_name: i.status?.name || '未対応',
       priority_id: i.priority?.id || 3,
       category_name: i.category?.[0]?.name || null,
-      milestone_name: i.milestone?.[0]?.name || i.versions?.[0]?.name || null,
+      milestone_name: i.milestone?.[0]?.name || null,
+      resolution_id: i.resolution?.id ?? null,
       start_date: (i.startDate || '').slice(0, 10),
       due_date: (i.dueDate || '').slice(0, 10),
       estimated_hours: i.estimatedHours ?? null,
       actual_hours: i.actualHours ?? null,
-      created_at: (i.created || '').replace('T', ' ').slice(0, 19),
+      assignee_ref: userRef(i.assignee),
+      created_by_ref: userRef(i.createdUser),
+      created_at: backlogTime(i.created),
       comments,
     });
   }
 
+  // Tasklog keeps one category and one milestone per issue.
+  const multiCategory = allIssues.filter((i) => (i.category || []).length > 1).length;
+  if (multiCategory > 0) warnings.push(`${projectKey}: ${multiCategory}件の課題は複数のカテゴリーのうち最初の1つだけを移行します`);
+  const multiMilestone = allIssues.filter((i) => (i.milestone || []).length > 1).length;
+  if (multiMilestone > 0) warnings.push(`${projectKey}: ${multiMilestone}件の課題は複数のマイルストーンのうち最初の1つだけを移行します`);
+
   // Fetch full Wiki pages
-  const wikis: { name: string; content: string; tags: string[] }[] = [];
+  const wikis: { name: string; content: string; tags: string[]; created_at: string; updated_at: string }[] = [];
   for (let idx = 0; idx < (wikiList || []).length; idx++) {
     const w = wikiList[idx];
     await setProgress({ stage: `${projectKey}: Wiki取得中 (${idx + 1}/${wikiList.length})...`, pct: 85 });
@@ -129,9 +206,11 @@ async function exportSingleProject(domain: string, apiKey: string, projectKey: s
         name: detail.name,
         content: detail.content || '',
         tags: (detail.tags || []).map((t: ApiJson) => t.name),
+        created_at: backlogTime(detail.created),
+        updated_at: backlogTime(detail.updated),
       });
     } catch (err) {
-      console.warn(`Skipped wiki ${w.id}:`, err);
+      warnings.push(`${projectKey}: Wiki「${w.name}」を取得できませんでした（${(err as Error).message}）`);
     }
   }
 
@@ -144,6 +223,7 @@ async function exportSingleProject(domain: string, apiKey: string, projectKey: s
       name: proj.name,
       description: `Backlog (${domain}/${proj.projectKey}) から移行`,
     },
+    users: [...users.values()],
     issueTypes: (types || []).map((t: ApiJson) => ({ name: t.name, color: t.color || '#a1af2f' })),
     statuses: (statuses || []).map((s: ApiJson, idx: number) => ({
       name: s.name,
@@ -175,6 +255,10 @@ async function triggerJsonDownload(bundle: unknown, filename: string): Promise<v
 
 async function pushToTasklog(tasklogUrl: string, tasklogApiKey: string, bundle: unknown): Promise<ApiJson> {
   const cleanUrl = tasklogUrl.replace(/\/+$/, '');
+  const parsed = new URL(cleanUrl);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1'))) {
+    throw new Error('Tasklog URL は https://（または localhost）を指定してください');
+  }
   const res = await fetch(`${cleanUrl}/api/migration/json/import`, {
     method: 'POST',
     headers: {
@@ -183,7 +267,8 @@ async function pushToTasklog(tasklogUrl: string, tasklogApiKey: string, bundle: 
     },
     body: JSON.stringify(bundle),
   });
-  const data = await res.json();
+  const ct = res.headers.get('Content-Type') || '';
+  const data = ct.includes('application/json') ? await res.json().catch(() => null) : null;
   if (!res.ok) {
     throw new Error(data?.error?.message || `Tasklog API HTTP ${res.status}`);
   }
@@ -212,8 +297,9 @@ chrome.runtime.onMessage.addListener((message: ExporterMessage, _sender, sendRes
       await setProgress({ stage: 'エクスポートを開始しています...', pct: 5 });
 
       const bundles = [];
+      const warnings: string[] = [];
       for (const key of projectKeys) {
-        bundles.push(await exportSingleProject(domain, apiKey, key, includeComments));
+        bundles.push(await exportSingleProject(domain, apiKey, key, includeComments, warnings));
       }
 
       const payload =
@@ -230,7 +316,7 @@ chrome.runtime.onMessage.addListener((message: ExporterMessage, _sender, sendRes
         await setProgress({ stage: 'Tasklogへ直接インポート中...', pct: 95 });
         const pushRes = await pushToTasklog(tasklogUrl, tasklogApiKey, payload);
         await setProgress({ stage: '移行完了！', pct: 100 });
-        sendResponse({ ok: true, mode: 'push', result: pushRes, projectCount: bundles.length });
+        sendResponse({ ok: true, mode: 'push', result: pushRes, projectCount: bundles.length, warnings });
       } else {
         await setProgress({ stage: 'JSONファイルを保存中...', pct: 95 });
         const fname =
@@ -245,6 +331,7 @@ chrome.runtime.onMessage.addListener((message: ExporterMessage, _sender, sendRes
           filename: fname,
           projectCount: bundles.length,
           totalIssues: bundles.reduce((s, b) => s + b.issues.length, 0),
+          warnings,
         });
       }
     } catch (err) {

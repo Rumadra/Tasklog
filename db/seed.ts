@@ -26,11 +26,14 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
   const userIds: number[] = [];
   for (const u of demoUsers) {
     const res = await env.DB.prepare(
-      'INSERT INTO users (user_id, email, name, password_hash, role, avatar_color, api_key) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO users (user_id, email, name, password_hash, role, avatar_color) VALUES (?, ?, ?, ?, ?, ?)'
     )
-      .bind(u.user_id, u.email, u.name, pwHash, u.role, u.color, `pk_${randomHex(20)}`)
+      .bind(u.user_id, u.email, u.name, pwHash, u.role, u.color)
       .run();
     userIds.push(res.meta.last_row_id);
+    await env.DB.prepare("INSERT INTO api_keys (user_id, api_key, memo) VALUES (?, ?, 'デモ用APIキー')")
+      .bind(res.meta.last_row_id, `pk_${randomHex(20)}`)
+      .run();
   }
   const [adminId, satoId, suzukiId, tanakaId] = userIds;
 
@@ -285,7 +288,7 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
     .run();
 
   const ghRepo = await env.DB.prepare(
-    "INSERT INTO github_repos (project_id, owner, repo, display_name, default_branch, auto_close_issues) VALUES (?, 'tasklog-demo', 'tasklog', 'tasklog-demo/tasklog', 'main', 1)"
+    "INSERT INTO github_repos (project_id, owner, repo, display_name, default_branch, auto_close_issues, space_credentials) VALUES (?, 'tasklog-demo', 'tasklog', 'tasklog-demo/tasklog', 'main', 1, 1)"
   )
     .bind(packId)
     .run();

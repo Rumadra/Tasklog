@@ -14,7 +14,7 @@ export const GET = defineHandler(async (c) => {
     `SELECT d.*, u.name as updated_by_name
          FROM documents d LEFT JOIN users u ON u.id = d.updated_by
          WHERE d.project_id = ?
-         ORDER BY d.display_order ASC, d.id ASC`
+         ORDER BY d.id ASC`
   )
     .bind(project.id)
     .all<DocumentRow & { updated_by_name: string | null }>();

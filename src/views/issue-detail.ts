@@ -2,6 +2,8 @@ import {
   api,
   state,
   esc,
+  safeColor,
+  safeHttpUrl,
   toast,
   navigate,
   copyText,
@@ -13,11 +15,12 @@ import {
   formatDateShort,
   isOverdue,
   flameIconHtml,
+  canManageProject,
 } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { renderMarkdown } from '../markdown.ts';
 import { bindStarButtons } from './dashboard.ts';
-import { runAiReview } from './ai-panel.ts';
+import { customFieldDetailRowsHtml } from './custom-fields.ts';
 import { renderMarkdownToolbarHtml, bindMarkdownToolbar, renderNotifyChipsHtml, bindNotifyChips } from './issue-form.ts';
 
 /**
@@ -57,7 +60,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
     const i = data.issue;
     const meta = state.projectMeta;
     const overdue = isOverdue(i.due_date, i.is_closed);
-    const doneChildren = (data.children || []).filter((c: ApiData) => c.status_name === '完了').length;
+    const doneChildren = (data.children || []).filter((c: ApiData) => c.is_closed).length;
     if ((data.children || []).length > 0 && subtasksOpen === false) {
       // collapsed by default, expands on click
     }
@@ -74,7 +77,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               .map(
                 (c: ApiData) => `
               <tr>
-                <td style="width:82px;"><span class="pill pill-type" style="background:${esc(c.issue_type_color || '#a1af2f')}">${esc(c.issue_type_name || 'タスク')}</span></td>
+                <td style="width:82px;"><span class="pill pill-type" style="background:${safeColor(c.issue_type_color, '#a1af2f')}">${esc(c.issue_type_name || 'タスク')}</span></td>
                 <td style="width:118px;"><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="font-weight:700;">${esc(c.issue_key)}</a></td>
                 <td><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="color:#222;">${esc(c.summary)}</a></td>
                 <td style="width:120px;">${c.assignee_name ? `<div class="flex items-center gap-1">${avatarHtml(c.assignee_name, c.assignee_color, 'avatar-sm')} <span class="text-xs">${esc(c.assignee_name)}</span></div>` : ''}</td>
@@ -137,7 +140,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 (r: ApiData) => `
               <div class="flex justify-between items-center" style="padding:8px 16px;border-bottom:1px solid #ececec;">
                 <div class="flex items-center gap-2">
-                  <span class="pill pill-type" style="background:${esc(r.issue_type_color || '#a1af2f')}">${esc(r.issue_type_name || 'タスク')}</span>
+                  <span class="pill pill-type" style="background:${safeColor(r.issue_type_color, '#a1af2f')}">${esc(r.issue_type_name || 'タスク')}</span>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="font-weight:700;">${esc(r.issue_key)}</a>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="color:#222;">${esc(r.summary)}</a>
                 </div>
@@ -158,20 +161,22 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           <div class="card-header"><span>GitHub 連携コミット / プルリクエスト (${data.githubEvents.length})</span></div>
           <div>
             ${data.githubEvents
-              .map(
-                (ev: ApiData) => `
+              .map((ev: ApiData) => {
+                const prState = ev.state === 'merged' ? 'merged' : ev.state === 'closed' ? 'closed' : 'open';
+                const safeUrl = safeHttpUrl(ev.url);
+                return `
               <div class="flex justify-between items-center" style="padding:9px 16px;border-bottom:1px solid #ececec;">
                 <div class="flex items-center gap-2">
-                  <span class="pill ${ev.event_type === 'pull_request' ? 'pill-pr-' + (ev.state || 'open') : ''}" style="${ev.event_type === 'push' ? 'background:#6754b5;height:20px;padding:0 9px;' : ''}">
-                    ${ev.event_type === 'pull_request' ? `PR #${ev.ref_number || ''}` : `Commit ${esc(ev.sha || '')}`}
+                  <span class="pill ${ev.event_type === 'pull_request' ? 'pill-pr-' + prState : ''}" style="${ev.event_type === 'push' ? 'background:#6754b5;height:20px;padding:0 9px;' : ''}">
+                    ${ev.event_type === 'pull_request' ? `PR #${esc(ev.ref_number || '')}` : `Commit ${esc(ev.sha || '')}`}
                   </span>
                   <strong>${esc(ev.title)}</strong>
                   <span class="text-xs text-muted">by ${esc(ev.author)}</span>
                 </div>
-                ${ev.url ? `<a href="${esc(ev.url)}" target="_blank" rel="noopener" class="btn-pill" style="height:26px;font-size:11px;">GitHubで開く ${ICONS.externalLink}</a>` : ''}
+                ${safeUrl ? `<a href="${esc(safeUrl)}" target="_blank" rel="noopener" class="btn-pill" style="height:26px;font-size:11px;">GitHubで開く ${ICONS.externalLink}</a>` : ''}
               </div>
-            `
-              )
+            `;
+              })
               .join('')}
           </div>
         </div>`
@@ -196,7 +201,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 </button>
                 <button type="button" class="btn-circle" style="width:26px;height:26px;" data-cm-quote="${esc(c.content || '')}" title="このコメントを引用">${ICONS.quote}</button>
                 ${
-                  c.created_by === state.user?.id || state.user?.role === 'admin'
+                  c.created_by === state.user?.id || canManageProject(state.projectMeta?.project)
                     ? `<button type="button" class="btn-circle" style="width:26px;height:26px;color:#888;" data-cm-del="${c.id}" title="コメントを削除">${ICONS.close}</button>`
                     : ''
                 }
@@ -230,7 +235,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         <!-- Row 1: Type pill + Key + Copy | Start/Due + Clickable Status Pill -->
         <div class="issue-top-meta">
           <div class="flex items-center gap-2">
-            <span class="pill pill-type" style="background:${esc(i.issue_type_color || '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+            <span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
             <strong style="font-size:14px;color:#333;">${esc(i.issue_key)}</strong>
             <button type="button" class="btn-circle" id="copy-issue-key" title="課題キーと件名をコピー">${ICONS.copy}</button>
           </div>
@@ -310,11 +315,12 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               <span class="issue-meta-label">完了理由</span>
               <span class="issue-meta-val">${i.resolution_id != null ? esc(state.resolutions.find((r) => r.id === i.resolution_id)?.name || '') : ''}</span>
             </div>
+            ${customFieldDetailRowsHtml(meta?.customFields || [], i.custom_fields || {})}
             <div class="issue-meta-row">
               <span class="issue-meta-label">添付ファイル (${data.attachments.length})</span>
               <div class="issue-meta-val" style="flex-direction:column;align-items:stretch;">
                 <div style="display:flex;flex-direction:column;gap:5px;">${attachRows}</div>
-                <label style="margin-top:6px;color:#00836b;font-size:12px;font-weight:600;cursor:pointer;display:inline-block;">
+                <label style="margin-top:6px;color:var(--link);font-size:12px;font-weight:600;cursor:pointer;display:inline-block;">
                   + ファイルを添付
                   <input type="file" id="detail-upload-input" style="display:none;" />
                 </label>
@@ -337,7 +343,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               <span>親子課題</span>
               <span class="board-count-pill">${doneChildren}/${data.children.length}</span>
             </button>
-            <a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="btn-pill" style="height:30px;">+ 子課題を追加</a>
+            ${meta?.project.subtasking_enabled ? `<a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="btn-pill" style="height:30px;">+ 子課題を追加</a>` : ''}
           </div>
           ${subtasksOpen ? `<div class="card">${childRows}</div>` : ''}
         </div>
@@ -453,7 +459,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           subLeft.innerHTML = `<strong style="font-size:13px;color:#333;">${esc(i.issue_key)}</strong> <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(i.summary)}</span>`;
           subRight.innerHTML = `
             ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateShort(i.due_date))}${overdue ? flameIconHtml() : ''}</span>` : ''}
-            <span class="pill pill-status" style="background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span>
+            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
             <a href="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" data-nav="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" class="btn-circle" title="編集">${ICONS.edit}</a>
           `;
         } else {
@@ -473,7 +479,6 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       issueId: i.id,
     });
     bindNotifyChips(container.querySelector<HTMLElement>('#cm-notify-host')!, cmNotifyIds);
-    container.querySelector<HTMLElement>('#cm-ai-review-btn')!.onclick = () => runAiReview(cmTa, 'comment');
 
     const expandDock = (prefillText: string | null = null) => {
       dockExpanded = true;
@@ -523,7 +528,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         ${(meta?.statuses || [])
           .map(
             (s: ApiData) => `<div class="dropdown-item" data-set-st="${s.id}">
-              <span class="status-dot" style="background:${esc(s.color)}"></span>
+              <span class="status-dot" style="background:${safeColor(s.color, '#4488C5')}"></span>
               <span>${esc(s.name)}</span>
             </div>`
           )
@@ -551,7 +556,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
       menu.style.minWidth = '195px';
       menu.innerHTML = `
         <div class="dropdown-item" id="im-add-rel"><span class="dd-icon">${ICONS.link}</span>関連課題を追加</div>
-        <a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="dropdown-item"><span class="dd-icon">${ICONS.plusCircle}</span>子課題を追加</a>
+        ${state.projectMeta?.project.subtasking_enabled ? `<a href="/projects/${esc(i.project_key)}/add?parentId=${i.id}" data-nav="/projects/${esc(i.project_key)}/add?parentId=${i.id}" class="dropdown-item"><span class="dd-icon">${ICONS.plusCircle}</span>子課題を追加</a>` : ''}
         <div class="dropdown-item" id="im-print"><span class="dd-icon">${ICONS.printer}</span>印刷</div>
         <div class="dropdown-divider"></div>
         <div class="dropdown-item" id="im-delete" style="color:#d9383a;"><span class="dd-icon">${ICONS.trash}</span>この課題を削除</div>
@@ -587,8 +592,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
 
     // Other bindings
     container.querySelector<HTMLElement>('#copy-issue-key')!.onclick = () => {
-      copyText(`${i.issue_key} ${i.summary}`);
-      toast('課題キーと件名をコピーしました');
+      void copyText(`${i.issue_key} ${i.summary}`, '課題キーと件名をコピーしました');
     };
     container.querySelector<HTMLElement>('#toggle-meta-btn')!.onclick = () => {
       metaCollapsed = !metaCollapsed;

@@ -1,4 +1,4 @@
-import { api, state, esc, toast, copyText, ICONS, formatDateTime } from '../api.ts';
+import { api, esc, toast, copyText, ICONS, formatDateTime } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { renderMarkdown } from '../markdown.ts';
 import { bindStarButtons } from './dashboard.ts';
@@ -7,6 +7,8 @@ import { renderMarkdownToolbarHtml, bindMarkdownToolbar } from './issue-form.ts'
 export async function renderWiki(container: HTMLElement, projectKey: string) {
   const sp = new URLSearchParams(location.search);
   let activePageName = sp.get('page') || 'Home';
+  let linkedPageName = sp.get('page');
+  let newPageName = '';
   let searchQ = '';
   let activeTag = '';
   let mode = 'view'; // view | edit | new | history
@@ -23,6 +25,12 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     const listData = await api(`/api/projects/${encodeURIComponent(projectKey)}/wikis?${listQuery.toString()}`);
     const wikis = listData.wikis || [];
     const tags = listData.tags || [];
+
+    if (linkedPageName && !wikis.some((w: ApiData) => w.name === linkedPageName)) {
+      mode = 'new';
+      newPageName = linkedPageName;
+    }
+    linkedPageName = null;
 
     if (mode !== 'new') {
       const target = wikis.find((w: ApiData) => w.name === activePageName) || wikis[0];
@@ -48,7 +56,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
           <form id="wiki-edit-form" class="card-body">
             <div class="form-group">
               <label class="form-label">ページ名 *（スラッシュ区切りで階層表示可能 例: 設計/API仕様）</label>
-              <input class="form-control" name="name" required value="${isNew ? '' : esc(currentWiki.name)}" placeholder="例: 開発環境セットアップ" />
+              <input class="form-control" name="name" required value="${isNew ? esc(newPageName) : esc(currentWiki.name)}" placeholder="例: 開発環境セットアップ" />
             </div>
             <div class="form-group">
               <label class="form-label">タグ（カンマ区切り）</label>
@@ -59,7 +67,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
               <div class="md-editor-box" id="wiki-md-editor">
                 <textarea name="content" id="wiki-content-ta" style="min-height:360px;font-family:ui-monospace,Menlo,monospace;">${isNew ? '' : esc(currentWiki.content || '')}</textarea>
                 <div id="wiki-preview-box" class="md-body" style="display:none;padding:16px;min-height:360px;background:#fafafa;"></div>
-                ${renderMarkdownToolbarHtml('wiki')}
+                ${renderMarkdownToolbarHtml('wiki', { mention: false })}
               </div>
             </div>
             <div class="flex justify-between">
@@ -119,7 +127,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
             <div class="card-body" style="padding:24px 28px;">
               ${
                 currentWiki.tags?.length
-                  ? `<div class="flex gap-2 mb-3">${currentWiki.tags.map((t: ApiData) => `<span class="bl-chip" style="background:#edf4f0;color:#00836b;">#${esc(t)}</span>`).join('')}</div>`
+                  ? `<div class="flex gap-2 mb-3">${currentWiki.tags.map((t: ApiData) => `<span class="bl-chip" style="background:color-mix(in srgb, var(--link) 9%, #fff);color:var(--link);">#${esc(t)}</span>`).join('')}</div>`
                   : ''
               }
               <div class="md-body">${renderMarkdown(currentWiki.content)}</div>
@@ -128,7 +136,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
                   ? `<div class="mt-3" style="padding-top:14px;border-top:1px solid #ececec;">
                       <strong class="text-xs text-muted">添付ファイル (${currentAttachments.length})</strong>
                       <div class="flex gap-2 mt-2" style="flex-wrap:wrap;">
-                        ${currentAttachments.map((a) => `<a href="/api/attachments/${a.id}/download" target="_blank" class="btn-pill" style="height:26px;font-size:11px;">${ICONS.paperclip} ${esc(a.filename)}</a>`).join('')}
+                        ${currentAttachments.map((a) => `<a href="/api/attachments/${a.id}/download" target="_blank" rel="noopener" class="btn-pill" style="height:26px;font-size:11px;">${ICONS.paperclip} ${esc(a.filename)}</a>`).join('')}
                       </div>
                     </div>`
                   : ''
@@ -141,7 +149,10 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
         </div>
       `;
     } else {
-      mainHtml = `<div class="card"><div class="empty-state">Wikiページがまだありません。「+ Wikiの追加」から作成してください。</div></div>`;
+      mainHtml =
+        searchQ || activeTag
+          ? `<div class="card"><div class="empty-state">条件に一致するWikiページはありません。</div></div>`
+          : `<div class="card"><div class="empty-state">Wikiページがまだありません。「+ Wikiの追加」から作成してください。</div></div>`;
     }
 
     container.innerHTML = `
@@ -239,6 +250,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     });
     container.querySelector<HTMLElement>('#wiki-new-btn')!.onclick = () => {
       mode = 'new';
+      newPageName = '';
       load();
     };
 
@@ -246,8 +258,10 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     const copyBtn = container.querySelector<HTMLElement>('#wiki-copy-btn');
     if (copyBtn && currentWiki) {
       copyBtn.onclick = () => {
-        copyText(`${currentWiki.name} ${location.href}`);
-        toast('Wikiページ情報をコピーしました');
+        void copyText(
+          `${currentWiki.name} ${location.origin}/projects/${encodeURIComponent(projectKey)}/wiki?page=${encodeURIComponent(currentWiki.name)}`,
+          'Wikiページ情報をコピーしました'
+        );
       };
     }
     const editBtn = container.querySelector<HTMLElement>('#wiki-edit-btn');
@@ -319,7 +333,7 @@ export async function renderWiki(container: HTMLElement, projectKey: string) {
     if (form) {
       const ta = container.querySelector<HTMLTextAreaElement>('#wiki-content-ta')!;
       const prev = container.querySelector<HTMLElement>('#wiki-preview-box');
-      bindMarkdownToolbar(container.querySelector<HTMLElement>('#wiki-md-editor')!, ta, prev, 'wiki', state.projectMeta?.members || [], {
+      bindMarkdownToolbar(container.querySelector<HTMLElement>('#wiki-md-editor')!, ta, prev, 'wiki', [], {
         projectKey,
         wikiId: mode === 'edit' ? currentWiki?.id || null : null,
       });

@@ -1,7 +1,8 @@
-import { api, state, esc, toast, openModal, navigate, avatarHtml, ICONS } from '../api.ts';
+import { api, state, esc, safeColor, toast, openModal, navigate, avatarHtml, ICONS } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import { renderMarkdown } from '../markdown.ts';
 import { runAiReview } from './ai-panel.ts';
+import { customFieldRowsHtml, takeCustomFieldValues } from './custom-fields.ts';
 
 interface UploadOpts {
   projectKey?: string;
@@ -65,6 +66,8 @@ async function uploadEditorFile(file: File, { projectKey, issueId = null, wikiId
   fd.append('file', file);
   if (issueId) fd.append('issue_id', String(issueId));
   if (wikiId) fd.append('wiki_id', String(wikiId));
+  // Without an issue or page yet, the file is kept out of the shared files and attached when the issue or page is saved.
+  if (!issueId && !wikiId) fd.append('inline', '1');
   toast(`${file.name} をアップロード中...`);
   const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/files/upload`, {
     method: 'POST',
@@ -187,11 +190,15 @@ function attachMentionAutocomplete(root: HTMLElement, ta: HTMLTextAreaElement, m
   };
 }
 
-export function renderMarkdownToolbarHtml(prefix = 'md') {
+/** What `runAiReview` is told it reviews, by toolbar prefix. */
+const AI_REVIEW_TARGETS: Record<string, string> = { issue: 'issue', cm: 'comment', wiki: 'wiki', doc: 'document' };
+
+/** `mention` adds the @ button; only issues and comments notify the users they mention. */
+export function renderMarkdownToolbarHtml(prefix = 'md', { mention = true } = {}) {
   return `
     <div class="md-toolbar">
       <div class="md-toolbar-group">
-        <button type="button" class="md-tool-btn" data-md-act="mention" title="メンバーにメンション (@)">@</button>
+        ${mention ? '<button type="button" class="md-tool-btn" data-md-act="mention" title="メンバーにメンション (@)">@</button>' : ''}
         <button type="button" class="md-tool-btn" data-md-act="image" title="画像・ファイルをアップロード挿入（コピペ/D&Dも対応）">${ICONS.image}</button>
         <input type="file" id="${prefix}-inline-upload" style="display:none;" multiple />
         <button type="button" class="md-tool-btn" data-md-act="toggle" title="折りたたみトグル (:::details)">${ICONS.sliders}</button>
@@ -304,6 +311,9 @@ export function bindMarkdownToolbar(
     };
   });
 
+  const aiBtn = root.querySelector<HTMLElement>(`#${prefix}-ai-review-btn`);
+  if (aiBtn) aiBtn.onclick = () => runAiReview(ta, AI_REVIEW_TARGETS[prefix] || 'comment');
+
   const toggleBtn = root.querySelector<HTMLElement>(`#${prefix}-toggle-preview`);
   if (toggleBtn && previewEl) {
     toggleBtn.onclick = () => {
@@ -353,10 +363,14 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
         <div class="bl-section-head" style="margin-bottom:12px;">
           <div>
             <h2 class="bl-section-h2" style="margin-bottom:6px;">${existing ? `課題の編集 (${esc(existing.issue_key)})` : '課題の追加'}</h2>
-            <button type="button" id="pick-parent-btn" style="background:none;border:none;padding:0;color:#00836b;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
+            ${
+              meta.project.subtasking_enabled
+                ? `<button type="button" id="pick-parent-btn" style="background:none;border:none;padding:0;color:var(--link);font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:5px;">
               ${ICONS.subtask}
               <span id="parent-label-text">${selectedParentLabel ? `親課題: ${esc(selectedParentLabel)} (変更)` : '親課題を設定する'}</span>
-            </button>
+            </button>`
+                : ''
+            }
           </div>
           <div class="flex gap-2">
             <button type="button" class="btn" id="top-preview-btn">プレビュー</button>
@@ -407,7 +421,6 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
               <div style="border:1px solid #e0e0e0;border-radius:4px;padding:9px 14px;background:#fafafa;margin-bottom:14px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
                 <div class="flex items-center gap-2" style="flex-wrap:wrap;">
                   <button type="button" id="add-related-btn" style="background:none;border:none;padding:0;font-weight:700;color:#333;cursor:pointer;font-size:12px;">+ 関連課題を追加</button>
-                  <span class="text-xs text-muted">この課題のコメントで言及された課題も、自動で「関連課題」として追加されます。</span>
                 </div>
                 <div id="related-chips" class="flex gap-1" style="flex-wrap:wrap;">
                   ${relatedIssueKeys.map((k) => `<span class="subtask-badge">${esc(k)}</span>`).join('')}
@@ -419,7 +432,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                 <div class="issue-meta-row">
                   <span class="issue-meta-label">状態</span>
                   <div class="issue-meta-val">
-                    <span class="status-dot" id="status-preview-dot" style="background:${esc(currentStatusObj?.color || '#ed8077')}"></span>
+                    <span class="status-dot" id="status-preview-dot" style="background:${safeColor(currentStatusObj?.color, '#ed8077')}"></span>
                     <select class="form-control" name="status_id" id="form-status-sel">
                       ${meta.statuses
                         .map(
@@ -515,6 +528,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                     <input class="form-control" type="number" step="0.5" min="0" name="actual_hours" value="${esc(existing?.actual_hours ?? '')}" placeholder="例: 2.5" />
                   </div>
                 </div>
+                ${customFieldRowsHtml(meta.customFields || [], existing?.custom_fields || {})}
               </div>
 
               <!-- Notify Users Multi-Select (in-app + email notification) -->
@@ -528,7 +542,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
               ${
                 !existing
                   ? `<div class="mt-3" id="issue-dropzone" style="padding:14px;border:1px dashed #bdbdbd;border-radius:4px;background:#fafafa;text-align:center;">
-                      <label style="cursor:pointer;color:#00836b;font-weight:600;font-size:12px;display:inline-flex;align-items:center;gap:5px;">
+                      <label style="cursor:pointer;color:var(--link);font-weight:600;font-size:12px;display:inline-flex;align-items:center;gap:5px;">
                         ${ICONS.paperclip} ファイル・画像を添付する（複数選択・ドラッグ＆ドロップ対応 / Cloudflare R2保存）
                         <input type="file" id="issue-attach-input" multiple style="display:none;" />
                       </label>
@@ -559,7 +573,6 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     });
     bindNotifyChips(container.querySelector<HTMLElement>('#issue-notify-host')!, notifyUserIds);
 
-    container.querySelector<HTMLElement>('#issue-ai-review-btn')!.onclick = () => runAiReview(descInput, 'issue');
     const togglePreview = () => container.querySelector<HTMLElement>('#issue-toggle-preview')?.click();
     container.querySelector<HTMLElement>('#top-preview-btn')!.onclick = togglePreview;
     container.querySelector<HTMLElement>('#bottom-preview-btn')!.onclick = togglePreview;
@@ -640,47 +653,70 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     }
 
     // Parent issue interactive picker
-    container.querySelector<HTMLElement>('#pick-parent-btn')!.onclick = async () => {
-      const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues?limit=50`);
-      const list = (res.issues || []).filter((it: ApiData) => !existing || it.id !== existing.id);
-      openModal(
-        '親課題を選択',
-        `
+    const pickParentBtn = container.querySelector<HTMLElement>('#pick-parent-btn');
+    if (pickParentBtn)
+      pickParentBtn.onclick = () => {
+        const fetchCandidates = async (keyword: string) => {
+          const q = new URLSearchParams({ limit: '50', keyword });
+          const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues?${q.toString()}`);
+          return (res.issues || []).filter((it: ApiData) => !existing || (it.id !== existing.id && it.parent_issue_id !== existing.id));
+        };
+        const candidateRows = (list: ApiData[]) =>
+          list
+            .map(
+              (it: ApiData) => `<div class="dropdown-item" data-pid="${it.id}" data-plbl="${esc(it.issue_key)} ${esc(it.summary)}">
+              <strong style="color:var(--link);">${esc(it.issue_key)}</strong>
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.summary)}</span>
+            </div>`
+            )
+            .join('') || '<div class="dropdown-empty">該当する課題はありません</div>';
+        openModal(
+          '親課題を選択',
+          `
           <input class="form-control mb-2" id="parent-search" placeholder="課題キーまたは件名で検索..." autofocus />
-          <div style="max-height:320px;overflow-y:auto;border:1px solid #e5e5e5;border-radius:4px;" id="parent-list">
+          <div style="max-height:320px;overflow-y:auto;border:1px solid #e5e5e5;border-radius:4px;">
             <div class="dropdown-item" data-pid="" data-plbl=""><em>（親課題を設定しない）</em></div>
-            ${list
-              .map(
-                (it: ApiData) => `<div class="dropdown-item" data-pid="${it.id}" data-plbl="${esc(it.issue_key)} ${esc(it.summary)}">
-                  <strong style="color:#00836b;">${esc(it.issue_key)}</strong>
-                  <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(it.summary)}</span>
-                </div>`
-              )
-              .join('')}
+            <div id="parent-list"><div class="dropdown-empty">読み込み中...</div></div>
           </div>
         `,
-        (box, close) => {
-          box.querySelectorAll<HTMLElement>('[data-pid]').forEach((el) => {
-            el.onclick = () => {
-              selectedParentId = el.dataset.pid!;
-              selectedParentLabel = el.dataset.plbl!;
-              container.querySelector<HTMLInputElement>('#parent-issue-id-in')!.value = selectedParentId;
-              container.querySelector<HTMLElement>('#parent-label-text')!.textContent = selectedParentLabel
-                ? `親課題: ${selectedParentLabel} (変更)`
-                : '親課題を設定する';
-              close();
+          (box, close) => {
+            const listEl = box.querySelector<HTMLElement>('#parent-list')!;
+            const bindRows = () => {
+              box.querySelectorAll<HTMLElement>('[data-pid]').forEach((el) => {
+                el.onclick = () => {
+                  selectedParentId = el.dataset.pid!;
+                  selectedParentLabel = el.dataset.plbl!;
+                  container.querySelector<HTMLInputElement>('#parent-issue-id-in')!.value = selectedParentId;
+                  container.querySelector<HTMLElement>('#parent-label-text')!.textContent = selectedParentLabel
+                    ? `親課題: ${selectedParentLabel} (変更)`
+                    : '親課題を設定する';
+                  close();
+                };
+              });
             };
-          });
-          box.querySelector<HTMLInputElement>('#parent-search')!.oninput = (ev: Event) => {
-            const q = (ev.target as HTMLInputElement).value.toLowerCase();
-            box.querySelectorAll<HTMLElement>('[data-pid]').forEach((el) => {
-              if (!el.dataset.pid) return;
-              el.style.display = el.textContent.toLowerCase().includes(q) ? '' : 'none';
-            });
-          };
-        }
-      );
-    };
+            let latest = '';
+            const search = async (keyword: string) => {
+              latest = keyword;
+              try {
+                const list = await fetchCandidates(keyword);
+                if (latest !== keyword) return;
+                listEl.innerHTML = candidateRows(list);
+                bindRows();
+              } catch (err) {
+                toast((err as Error).message, 'error');
+              }
+            };
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            box.querySelector<HTMLInputElement>('#parent-search')!.oninput = (ev: Event) => {
+              clearTimeout(timer);
+              const keyword = (ev.target as HTMLInputElement).value.trim();
+              timer = setTimeout(() => search(keyword), 250);
+            };
+            bindRows();
+            search('');
+          }
+        );
+      };
 
     // Related issue quick add
     container.querySelector<HTMLElement>('#add-related-btn')!.onclick = () => {
@@ -719,25 +755,27 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
       const fd = new FormData(e.target as HTMLFormElement);
       const payload: Record<string, unknown> = Object.fromEntries(fd.entries());
       payload.notify_user_ids = [...notifyUserIds];
+      payload.custom_fields = takeCustomFieldValues(payload);
+      const addRelations = async (issueKey: string) => {
+        const failed: string[] = [];
+        for (const rk of relatedIssueKeys) {
+          try {
+            await api(`/api/issues/${encodeURIComponent(issueKey)}/relations`, { method: 'POST', body: { related_issue_key: rk } });
+          } catch (err) {
+            failed.push(`${rk} (${(err as Error).message})`);
+          }
+        }
+        if (failed.length > 0) toast(`関連課題を追加できませんでした: ${failed.join(', ')}`, 'error');
+      };
       try {
         if (existing) {
-          await api(`/api/issues/${encodeURIComponent(existing.issue_key)}`, { method: 'PATCH', body: payload });
-          for (const rk of relatedIssueKeys) {
-            await api(`/api/issues/${encodeURIComponent(existing.issue_key)}/relations`, {
-              method: 'POST',
-              body: { related_issue_key: rk },
-            }).catch(() => {});
-          }
-          toast(`${existing.issue_key} を更新しました`);
+          const res = await api(`/api/issues/${encodeURIComponent(existing.issue_key)}`, { method: 'PATCH', body: payload });
+          await addRelations(existing.issue_key);
+          toast(res.commentId ? `${existing.issue_key} を更新しました` : '変更はありません');
           navigate(`/view/${existing.issue_key}`);
         } else {
           const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/issues`, { method: 'POST', body: payload });
-          for (const rk of relatedIssueKeys) {
-            await api(`/api/issues/${encodeURIComponent(res.issue.issue_key)}/relations`, {
-              method: 'POST',
-              body: { related_issue_key: rk },
-            }).catch(() => {});
-          }
+          await addRelations(res.issue.issue_key);
           for (const f of pendingFiles) {
             const up = new FormData();
             up.append('file', f);

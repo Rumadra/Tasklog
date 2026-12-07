@@ -2,6 +2,7 @@ import {
   api,
   state,
   esc,
+  safeColor,
   toast,
   openModal,
   navigate,
@@ -18,7 +19,25 @@ import {
   type ApiError,
 } from '../api.ts';
 
-export function renderActivityList(activities: ApiData[] | null | undefined): string {
+/**
+ * Starts a visit to an activity feed: returns when the user last opened it in this browser, as `YYYY-MM-DD HH:MM:SS`
+ * UTC like `created_at`, or null on a first visit, and records the current time for the next visit.
+ */
+export function startFeedVisit(feed: string): string | null {
+  const key = `tasklog.activitySeen.${state.user?.id ?? ''}.${feed}`;
+  const previous = localStorage.getItem(key);
+  localStorage.setItem(key, new Date().toISOString().replace('T', ' ').slice(0, 19));
+  return previous;
+}
+
+/** Who an activity names when it has no user: GitHub for what a GitHub webhook did, otherwise someone no longer known. */
+function actorName(a: ApiData): string {
+  if (a.user_name) return a.user_name;
+  return [12, 18, 19].includes(a.type) || a.content?.via === 'github' ? 'GitHub' : '不明なユーザー';
+}
+
+/** `newSince`: activities after it are highlighted as new to the user (see `startFeedVisit`). */
+export function renderActivityList(activities: ApiData[] | null | undefined, newSince: string | null = null): string {
   if (!activities || activities.length === 0) {
     return '<div class="empty-state">最近の更新はまだありません</div>';
   }
@@ -29,15 +48,15 @@ export function renderActivityList(activities: ApiData[] | null | undefined): st
     if (sameDay) sameDay.push(a);
     else byDate.set(day, [a]);
   }
-  const todayStr = new Date().toISOString().slice(0, 10);
 
   return [...byDate]
     .map(([day, list]) => {
       const itemsHtml = list
-        .map((a, idx) => {
+        .map((a) => {
           const c = a.content || {};
           const verb = activityVerbParts(a.type);
-          const isRecent = day === todayStr || idx < 2;
+          const isNew = newSince !== null && a.created_at > newSince;
+          const actor = actorName(a);
 
           let targetHtml = '';
           if (a.issue_key) {
@@ -63,12 +82,12 @@ export function renderActivityList(activities: ApiData[] | null | undefined): st
           const snippetHtml = snippetParts.length ? `<div class="activity-snippet">${esc(snippetParts.join('\n'))}</div>` : '';
 
           return `
-            <div class="activity-item ${isRecent ? 'is-recent' : ''}">
-              ${avatarHtml(a.user_name || 'GitHub', a.user_color || '#4CAF93', 'avatar-lg')}
+            <div class="activity-item ${isNew ? 'is-recent' : ''}"${isNew ? ' title="前回の表示以降の更新"' : ''}>
+              ${avatarHtml(actor, a.user_color || '#4CAF93', 'avatar-lg')}
               <div class="activity-body">
                 <div class="activity-meta">
                   <div class="activity-sentence">
-                    <strong>${esc(a.user_name || 'GitHub')}</strong>
+                    <strong>${esc(actor)}</strong>
                     <span>さんが ${verb.noun}</span>
                     <span class="pill pill-action" style="background:${verb.color}">${verb.label}</span>
                   </div>
@@ -173,6 +192,7 @@ export async function renderDashboard(container: HTMLElement) {
   let projSearchQ = '';
   let mySearchOpen = false;
   let mySearchQ = '';
+  const newSince = startFeedVisit('dashboard');
 
   async function load() {
     const data = await api(`/api/dashboard?myFilter=${myFilter}&dueFilter=${dueFilter}&activityFilter=${activityFilter}`);
@@ -190,7 +210,7 @@ export async function renderDashboard(container: HTMLElement) {
             (p: ApiData) => `
         <div class="project-list-row">
           <div class="project-row-main">
-            <a href="/projects/${esc(p.project_key)}" data-nav="/projects/${esc(p.project_key)}" class="proj-icon proj-icon-lg" style="background:${esc(p.icon_color || '#4CAF93')};text-decoration:none;">
+            <a href="/projects/${esc(p.project_key)}" data-nav="/projects/${esc(p.project_key)}" class="proj-icon proj-icon-lg" style="background:${safeColor(p.icon_color)};text-decoration:none;">
               ${esc(p.project_key.slice(0, 2))}
             </a>
             <div style="min-width:0;flex:1;">
@@ -269,7 +289,7 @@ export async function renderDashboard(container: HTMLElement) {
               </button>
               <div class="flex items-center gap-2">
                 <a href="/gantt" data-nav="/gantt" class="btn-pill">${ICONS.gantt} ガントチャート</a>
-                <button type="button" class="btn-circle" id="dash-add-proj" title="プロジェクトの追加">${ICONS.plus}</button>
+                ${state.user?.role !== 'guest' ? `<button type="button" class="btn-circle" id="dash-add-proj" title="プロジェクトの追加">${ICONS.plus}</button>` : ''}
                 <button type="button" class="btn-circle ${projSearchOpen ? 'active' : ''}" id="dash-proj-search-toggle" title="プロジェクト検索">${ICONS.search}</button>
               </div>
             </div>
@@ -300,11 +320,6 @@ export async function renderDashboard(container: HTMLElement) {
               </button>
               <div class="flex items-center gap-2" style="flex-wrap:wrap;">
                 <a href="/gantt" data-nav="/gantt" class="btn-pill">${ICONS.gantt} ガントチャート</a>
-                ${
-                  state.projects[0]
-                    ? `<a href="/projects/${esc(state.projects[0].project_key)}/issues" data-nav="/projects/${esc(state.projects[0].project_key)}/issues" class="btn-pill">${ICONS.bulk} まとめて操作</a>`
-                    : ''
-                }
                 <a href="/api/dashboard/calendar.ics" class="btn-pill" title="iCalendar (.ics) 出力">${ICONS.calendar} カレンダー取込</a>
                 <button type="button" class="btn-circle ${mySearchOpen ? 'active' : ''}" id="dash-my-search-toggle" title="自分の課題を絞り込み">${ICONS.search}</button>
               </div>
@@ -347,7 +362,7 @@ export async function renderDashboard(container: HTMLElement) {
             </div>
           </div>
           <div id="dash-act-body" class="card" style="${actOpen ? '' : 'display:none;'}">
-            ${renderActivityList(data.activities)}
+            ${renderActivityList(data.activities, newSince)}
           </div>
         </section>
       </div>

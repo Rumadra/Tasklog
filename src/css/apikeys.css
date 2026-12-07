@@ -1,0 +1,49 @@
+.apikeys-section {
+  max-width: 980px;
+  margin-bottom: 28px;
+}
+.apikeys-heading {
+  margin: 0 0 12px;
+  padding-bottom: 6px;
+  font-size: 14px;
+  font-weight: 700;
+  border-bottom: 1px solid #e5e5e5;
+}
+.apikeys-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+.apikeys-form .form-group {
+  margin: 0;
+}
+.apikeys-form .apikeys-memo {
+  width: 300px;
+}
+.apikeys-table {
+  border: 1px solid #e5e5e5;
+}
+.apikeys-table td {
+  white-space: nowrap;
+}
+.apikeys-table td.apikeys-key {
+  white-space: normal;
+  word-break: break-all;
+  font-family: ui-monospace, Menlo, monospace;
+  user-select: all;
+}
+.apikeys-table td.apikeys-memo-cell {
+  white-space: normal;
+  word-break: break-word;
+}
+.apikeys-expired {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: #d9383a;
+  color: #ffffff;
+  font-size: 11px;
+  line-height: 18px;
+}

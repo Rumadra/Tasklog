@@ -1,11 +1,11 @@
 import { defineHandler } from 'void';
-import { requireAuth } from '#server/auth.ts';
+import { requireAuth, requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { initProjectDefaults } from '#server/db.ts';
-import { json, error, parseBody, sanitizeProjectKey } from '#server/http.ts';
-import type { ProjectRow } from '#server/types.ts';
+import { json, error, isValidHexColor, parseBody, sanitizeProjectKey } from '#server/http.ts';
+import type { ProjectRow, UserRole } from '#server/types.ts';
 
-type ProjectListItem = ProjectRow & { pinned: number | null; open_issues: number; total_issues: number };
+type ProjectListItem = ProjectRow & { pinned: number | null; my_role: UserRole; open_issues: number; total_issues: number };
 
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
@@ -14,28 +14,46 @@ export const GET = defineHandler(async (c) => {
 
   const sql =
     user.role === 'admin'
-      ? `SELECT p.*, COALESCE(pm.pinned, 0) as pinned,
-                  (SELECT COUNT(*) FROM issues i LEFT JOIN statuses s ON s.id = i.status_id WHERE i.project_id = p.id AND COALESCE(s.is_closed, 0) = 0) as open_issues,
-                  (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id) as total_issues
-           FROM projects p
-           LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-           WHERE p.archived = 0
-           ORDER BY pinned DESC, p.created_at ASC`
-      : `SELECT p.*, pm.pinned,
-                  (SELECT COUNT(*) FROM issues i LEFT JOIN statuses s ON s.id = i.status_id WHERE i.project_id = p.id AND COALESCE(s.is_closed, 0) = 0) as open_issues,
-                  (SELECT COUNT(*) FROM issues i WHERE i.project_id = p.id) as total_issues
-           FROM projects p
-           JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
-           WHERE p.archived = 0
-           ORDER BY pm.pinned DESC, p.created_at ASC`;
+      ? `SELECT p.*, COALESCE(pm.pinned, 0) as pinned, 'admin' as my_role,
+                COALESCE(ic.open_issues, 0) as open_issues,
+                COALESCE(ic.total_issues, 0) as total_issues
+         FROM projects p
+         LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+         LEFT JOIN (
+           SELECT i.project_id,
+                  COUNT(*) AS total_issues,
+                  SUM(CASE WHEN COALESCE(s.is_closed, 0) = 0 THEN 1 ELSE 0 END) AS open_issues
+           FROM issues i
+           LEFT JOIN statuses s ON s.id = i.status_id
+           GROUP BY i.project_id
+         ) ic ON ic.project_id = p.id
+         WHERE p.archived = 0
+         ORDER BY pinned DESC, p.created_at ASC`
+      : `SELECT p.*, pm.pinned, ${user.role === 'guest' ? "'member'" : 'pm.role'} as my_role,
+                COALESCE(ic.open_issues, 0) as open_issues,
+                COALESCE(ic.total_issues, 0) as total_issues
+         FROM projects p
+         JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = ?
+         LEFT JOIN (
+           SELECT i.project_id,
+                  COUNT(*) AS total_issues,
+                  SUM(CASE WHEN COALESCE(s.is_closed, 0) = 0 THEN 1 ELSE 0 END) AS open_issues
+           FROM issues i
+           LEFT JOIN statuses s ON s.id = i.status_id
+           WHERE i.project_id IN (SELECT project_id FROM project_members WHERE user_id = ?)
+           GROUP BY i.project_id
+         ) ic ON ic.project_id = p.id
+         WHERE p.archived = 0
+         ORDER BY pm.pinned DESC, p.created_at ASC`;
 
-  const { results } = await env.DB.prepare(sql).bind(user.id).all<ProjectListItem>();
+  const stmt = user.role === 'admin' ? env.DB.prepare(sql).bind(user.id) : env.DB.prepare(sql).bind(user.id, user.id);
+  const { results } = await stmt.all<ProjectListItem>();
   return json({ projects: results });
 });
 
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied, user } = requireAuth(c.get('currentUser'));
+  const { denied, user } = requireNonGuest(c.get('currentUser'));
   if (denied) return denied;
   const body = await parseBody(request);
   const name = String(body.name || '').trim();
@@ -44,11 +62,12 @@ export const POST = defineHandler(async (c) => {
     return error('プロジェクト名と2文字以上の英大文字プロジェクトキーを入力してください', 400);
   }
 
-  const exists = await env.DB.prepare('SELECT id FROM projects WHERE UPPER(project_key) = UPPER(?)').bind(projectKey).first();
+  const exists = await env.DB.prepare('SELECT id FROM projects WHERE project_key = UPPER(?)').bind(projectKey).first();
   if (exists) return error(`プロジェクトキー ${projectKey} は既に使用されています`, 409);
 
   const colors = ['#4CAF93', '#4488C5', '#FF9200', '#7EA800', '#E86C9A', '#6B84B3', '#9C6ADE'];
-  const iconColor = body.icon_color || colors[Math.floor(Math.random() * colors.length)];
+  const iconColor = body.icon_color === undefined || body.icon_color === '' ? colors[Math.floor(Math.random() * colors.length)] : String(body.icon_color).trim();
+  if (!isValidHexColor(iconColor)) return error('アイコン色は #RRGGBB 形式で指定してください', 400);
 
   const validThemes = ['fresh-green', 'classic', 'charcoal', 'rose', 'navy', 'sky', 'forest', 'lavender', 'warm-orange'];
   const theme = validThemes.includes(body.theme) ? body.theme : 'fresh-green';

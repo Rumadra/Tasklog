@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { OPERATIONS } from '../../spec/operations.ts';
@@ -86,7 +84,12 @@ async function createWorkspace(): Promise<void> {
     cookie: null,
     body: { email: 'sato@tasklog.example', name: '佐藤 花子', password: PASSWORD, user_id: 'sato' },
   });
-  assert.equal(sato.status, 201);
+  assert.equal(sato.status, 202);
+  assert.equal(sato.headers.getSetCookie().length, 0);
+  const pending = await req('/api/users?status=pending');
+  const satoId = pending.data.users.find((u: { user_id: string }) => u.user_id === 'sato').id;
+  const approved = await req(`/api/org/users/${satoId}`, { method: 'PATCH', body: { status: 'active' } });
+  assert.equal(approved.status, 200);
 
   for (const [project_key, name] of [
     ['TASK', 'Tasklog 開発'],
@@ -158,9 +161,11 @@ describe('Tasklog API', () => {
     });
     assert.equal(r.status, 200);
     assert.equal(r.data.user.role, 'admin');
-    adminApiKey = r.data.user.api_key;
-    assert.ok(adminApiKey.startsWith('pk_'));
     adminCookie = sessionCookie(r);
+    const issued = await req('/api/users/me/api-keys', { method: 'POST', body: { memo: 'API test' } });
+    assert.equal(issued.status, 201);
+    adminApiKey = issued.data.api_key.api_key;
+    assert.ok(adminApiKey.startsWith('pk_'));
 
     const me = await req('/api/auth/me');
     assert.equal(me.status, 200);
@@ -237,7 +242,12 @@ describe('Tasklog API', () => {
     assert.ok(csv.data.includes('TESTP-1'));
   });
 
-  it('notifies a user mentioned in a comment', async () => {
+  it('notifies a project member mentioned in a comment', async () => {
+    const users = await req('/api/users');
+    const sato = users.data.users.find((u: { user_id: string }) => u.user_id === 'sato');
+    const joined = await req('/api/projects/TESTP/members', { method: 'POST', body: { user_id: sato.id } });
+    assert.equal(joined.status, 201);
+
     const cm = await req('/api/issues/TESTP-1/comments', { method: 'POST', body: { content: '@sato 確認をお願いします' } });
     assert.equal(cm.status, 200);
 
@@ -253,6 +263,66 @@ describe('Tasklog API', () => {
       assert.equal(inbox.status, 200);
       assert.ok(inbox.data.notifications.some((n: { issue_key: string }) => n.issue_key === 'TESTP-1'));
     });
+  });
+
+  it('lets a self-registered user sign in only after an admin approves the account', async () => {
+    const credentials = { email: 'suzuki@tasklog.example', password: PASSWORD };
+    const signup = await req('/api/auth/register', {
+      method: 'POST',
+      cookie: null,
+      body: { ...credentials, name: '鈴木 一郎', user_id: 'suzuki' },
+    });
+    assert.equal(signup.status, 202);
+    assert.equal(signup.data.pending, true);
+    assert.equal(signup.headers.getSetCookie().length, 0);
+
+    const refused = await req('/api/auth/login', { method: 'POST', cookie: null, body: credentials });
+    assert.equal(refused.status, 403);
+    assert.equal(refused.data.error.code, 'PENDING_APPROVAL');
+    const active = await req('/api/users');
+    assert.equal(
+      active.data.users.some((u: { user_id: string }) => u.user_id === 'suzuki'),
+      false
+    );
+
+    const pending = await req('/api/users?status=pending');
+    const suzuki = pending.data.users.find((u: { user_id: string }) => u.user_id === 'suzuki');
+    const approved = await req(`/api/org/users/${suzuki.id}`, { method: 'PATCH', body: { status: 'active' } });
+    assert.equal(approved.status, 200);
+    const login = await req('/api/auth/login', { method: 'POST', cookie: null, body: credentials });
+    assert.equal(login.status, 200);
+  });
+
+  it('keeps a project to its members and its settings to project admins', async () => {
+    const login = await req('/api/auth/login', {
+      method: 'POST',
+      cookie: null,
+      body: { email: 'sato@tasklog.example', password: PASSWORD },
+    });
+    const satoCookie = sessionCookie(login);
+    const satoId = login.data.user.id;
+
+    assert.equal((await req('/api/projects/WEB', { cookie: satoCookie })).status, 404);
+    assert.equal((await req('/api/issues/WEB-1', { cookie: satoCookie })).status, 404);
+    assert.equal(
+      (await req('/api/projects/WEB/issues', { method: 'POST', cookie: satoCookie, body: { summary: '外部から' } })).status,
+      404
+    );
+    const search = await req(`/api/search/issues?keyword=${encodeURIComponent('トップページ')}`, { cookie: satoCookie });
+    assert.deepEqual(search.data.issues, []);
+
+    const added = await req('/api/projects/WEB/members', { method: 'POST', body: { user_id: satoId, role: 'member' } });
+    assert.equal(added.status, 201);
+    assert.equal((await req('/api/issues/WEB-1', { cookie: satoCookie })).status, 200);
+    const project = await req('/api/projects/WEB', { cookie: satoCookie });
+    assert.equal(project.data.project.my_role, 'member');
+    assert.equal((await req('/api/projects/WEB', { method: 'PATCH', cookie: satoCookie, body: { name: '変更' } })).status, 403);
+    assert.equal((await req('/api/projects/WEB', { method: 'DELETE', cookie: satoCookie })).status, 403);
+    assert.equal(
+      (await req('/api/projects/WEB/members', { method: 'POST', cookie: satoCookie, body: { user_id: satoId, role: 'admin' } })).status,
+      403
+    );
+    assert.equal((await req('/api/teams', { method: 'POST', cookie: satoCookie, body: { name: 'チーム' } })).status, 403);
   });
 
   it('cross-project gantt returns issues across multiple projects', async () => {
@@ -365,10 +435,146 @@ describe('Tasklog API', () => {
     assert.equal(imp.data.project.project_key, 'TASK_2');
     assert.deepEqual(imp.data.counts, { issues: 4, comments: 1, wikis: bundle.wikis.length });
 
+    assert.deepEqual(imp.data.users, { linked: 1, invited: 0 });
+
     const copied = await req('/api/issues/TASK_2-1');
     assert.equal(copied.status, 200);
     assert.equal(copied.data.issue.summary, 'D1スキーマ設計');
+    assert.equal(copied.data.issue.assignee_name, '管理者 太郎');
     assert.equal(copied.data.comments.length, 1);
+  });
+
+  it('links imported issues and comments to users by email, and adds the rest as invite-pending accounts', async () => {
+    const bundle = {
+      format: 'tasklog-export-v1',
+      project: { project_key: 'BKL', name: 'Backlog移行' },
+      users: [
+        { ref: '101', name: '佐藤 花子', email: 'SATO@tasklog.example', role: 'member' },
+        { ref: '102', name: '田中 次郎', email: 'tanaka@example.com', role: 'member' },
+        { ref: '103', name: '外部 ゲスト', email: '', role: 'guest' },
+      ],
+      issues: [
+        {
+          key_id: 1,
+          summary: '移行した課題',
+          assignee_ref: '102',
+          created_by_ref: '101',
+          comments: [
+            { content: '佐藤のコメント', author: '佐藤 花子', author_ref: '101', created_at: '2026-01-05 10:00:00' },
+            { content: '古い形式のコメント', author: '管理者 太郎', created_at: '2026-01-06 10:00:00' },
+          ],
+        },
+        { key_id: 2, summary: 'メールのない人の課題', assignee_ref: '103', created_by_ref: '103', comments: [] },
+      ],
+    };
+    const imp = await req('/api/migration/json/import', { method: 'POST', body: bundle });
+    assert.equal(imp.status, 201);
+    assert.deepEqual(imp.data.users, { linked: 2, invited: 1 });
+
+    const issue = await req('/api/issues/BKL-1');
+    assert.equal(issue.data.issue.assignee_name, '田中 次郎');
+    assert.equal(issue.data.issue.creator_name, '佐藤 花子');
+    assert.deepEqual(
+      issue.data.comments.map((cm: { user_name: string }) => cm.user_name),
+      ['佐藤 花子', '管理者 太郎']
+    );
+    const unlinked = await req('/api/issues/BKL-2');
+    assert.equal(unlinked.data.issue.assignee_name, null);
+    assert.equal(unlinked.data.issue.creator_name, '管理者 太郎');
+
+    const satoLogin = await req('/api/auth/login', {
+      method: 'POST',
+      cookie: null,
+      body: { email: 'sato@tasklog.example', password: PASSWORD },
+    });
+    assert.equal((await req('/api/issues/BKL-1', { cookie: sessionCookie(satoLogin) })).status, 200);
+
+    const invited = await req('/api/users?status=invited');
+    const tanaka = invited.data.users.find((u: { email: string }) => u.email === 'tanaka@example.com');
+    assert.equal(tanaka.name, '田中 次郎');
+    const active = await req('/api/users');
+    assert.equal(
+      active.data.users.some((u: { email: string }) => u.email === 'tanaka@example.com'),
+      false
+    );
+    const credentials = { email: 'tanaka@example.com', password: 'tanaka-pass' };
+    assert.equal((await req('/api/auth/login', { method: 'POST', cookie: null, body: credentials })).status, 401);
+    assert.equal((await req(`/api/org/users/${adminId}/invite`, { method: 'POST' })).status, 409);
+
+    const issued = await req(`/api/org/users/${tanaka.id}/invite`, { method: 'POST' });
+    assert.equal(issued.status, 200);
+    const token = issued.data.token;
+    const greeting = await req(`/api/auth/invite?token=${token}`, { cookie: null });
+    assert.deepEqual(greeting.data.invitee, { name: '田中 次郎', email: 'tanaka@example.com' });
+    const tooShort = await req('/api/auth/invite', { method: 'POST', cookie: null, body: { token, password: '123' } });
+    assert.equal(tooShort.status, 400);
+    const accepted = await req('/api/auth/invite', { method: 'POST', cookie: null, body: { token, password: credentials.password } });
+    assert.equal(accepted.status, 200);
+    assert.equal((await req('/api/issues/BKL-1', { cookie: sessionCookie(accepted) })).status, 200);
+    const reused = await req('/api/auth/invite', { method: 'POST', cookie: null, body: { token, password: 'another-pass' } });
+    assert.equal(reused.status, 404);
+    assert.equal((await req('/api/auth/login', { method: 'POST', cookie: null, body: credentials })).status, 200);
+  });
+
+  it('adds one account for a person several projects of a space bundle name', async () => {
+    const person = { ref: '501', name: '山本 五郎', email: 'yamamoto@example.com', role: 'member' };
+    const project = (project_key: string) => ({
+      project: { project_key, name: project_key },
+      users: [person],
+      issues: [{ key_id: 1, summary: `${project_key}の課題`, assignee_ref: '501', comments: [] }],
+    });
+    const imp = await req('/api/migration/json/import', {
+      method: 'POST',
+      body: { format: 'tasklog-space-export-v1', projects: [project('SPA'), project('SPB')] },
+    });
+    assert.equal(imp.status, 201);
+    assert.deepEqual(imp.data.users, { linked: 1, invited: 1 });
+    for (const key of ['SPA', 'SPB']) {
+      const detail = await req(`/api/projects/${key}`);
+      assert.deepEqual(detail.data.members.map((m: { name: string }) => m.name).sort(), ['山本 五郎', '管理者 太郎'].sort());
+      assert.equal((await req(`/api/issues/${key}-1`)).data.issue.assignee_name, '山本 五郎');
+    }
+  });
+
+  it('adds no accounts when a non-admin imports, and still imports bundles without users', async () => {
+    const satoLogin = await req('/api/auth/login', {
+      method: 'POST',
+      cookie: null,
+      body: { email: 'sato@tasklog.example', password: PASSWORD },
+    });
+    const satoCookie = sessionCookie(satoLogin);
+    const bundle = {
+      project: { project_key: 'SATO', name: '佐藤の移行' },
+      users: [
+        { ref: '1', name: '管理者 太郎', email: 'admin@tasklog.example', role: 'member' },
+        { ref: '2', name: '新人 三郎', email: 'newcomer@example.com', role: 'member' },
+      ],
+      issues: [
+        { key_id: 1, summary: '管理者の課題', assignee_ref: '1', comments: [] },
+        { key_id: 2, summary: '新人の課題', assignee_ref: '2', comments: [] },
+      ],
+    };
+    const imp = await req('/api/migration/json/import', { method: 'POST', cookie: satoCookie, body: bundle });
+    assert.equal(imp.status, 201);
+    assert.deepEqual(imp.data.users, { linked: 1, invited: 0 });
+    assert.equal((await req('/api/issues/SATO-1', { cookie: satoCookie })).data.issue.assignee_name, '管理者 太郎');
+    assert.equal((await req('/api/issues/SATO-2', { cookie: satoCookie })).data.issue.assignee_name, null);
+    const invited = await req('/api/users?status=invited');
+    assert.equal(
+      invited.data.users.some((u: { email: string }) => u.email === 'newcomer@example.com'),
+      false
+    );
+
+    const noUsers = await req('/api/migration/json/import', {
+      method: 'POST',
+      body: {
+        project: { project_key: 'BARE', name: 'ユーザー一覧なし' },
+        issues: [{ key_id: 1, summary: 'ユーザー一覧のない課題', comments: [] }],
+      },
+    });
+    assert.equal(noUsers.status, 201);
+    assert.deepEqual(noUsers.data.users, { linked: 0, invited: 0 });
+    assert.equal((await req('/api/issues/BARE-1')).data.issue.creator_name, '管理者 太郎');
   });
 
   it('CSV import adds issues from Backlog CSV format', async () => {
@@ -431,66 +637,43 @@ describe('Tasklog API', () => {
     assert.ok(usage.data.issues >= 10);
   });
 
-  it('dispatches outbound webhooks (generic JSON + HMAC-SHA256, test delivery, delivery logs)', async () => {
-    const received: { headers: http.IncomingHttpHeaders; raw: string; json: any }[] = [];
-    const receiver = http.createServer((incoming, res) => {
-      const chunks: Buffer[] = [];
-      incoming.on('data', (c) => chunks.push(c));
-      incoming.on('end', () => {
-        const raw = Buffer.concat(chunks).toString('utf8');
-        received.push({ headers: incoming.headers, raw, json: JSON.parse(raw) });
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end('{"ok":true}');
-      });
+  it('rejects private/loopback webhook URLs and supports CRUD over HTTPS webhooks', async () => {
+    const blocked = await req('/api/projects/TESTP/webhooks', {
+      method: 'POST',
+      body: {
+        name: 'ローカル送信先',
+        url: 'http://127.0.0.1:8080/hook',
+        payload_format: 'json',
+        events: ['issue.created'],
+      },
     });
-    await new Promise<void>((resolve) => receiver.listen(0, '127.0.0.1', resolve));
-    const port = (receiver.address() as AddressInfo).port;
+    assert.equal(blocked.status, 400);
 
-    try {
-      const secret = 'whsec_test_12345';
-      const createdWh = await req('/api/projects/TESTP/webhooks', {
-        method: 'POST',
-        body: {
-          name: 'テスト受信サーバー',
-          url: `http://127.0.0.1:${port}/hook`,
-          secret,
-          payload_format: 'json',
-          events: ['issue.created', 'issue.commented'],
-        },
-      });
-      assert.equal(createdWh.status, 201);
-      const whId = createdWh.data.webhook.id;
+    const createdWh = await req('/api/projects/TESTP/webhooks', {
+      method: 'POST',
+      body: {
+        name: 'テスト受信サーバー',
+        url: 'https://hooks.example.com/hook',
+        secret: 'whsec_test_12345',
+        payload_format: 'json',
+        events: ['issue.created', 'issue.commented'],
+      },
+    });
+    assert.equal(createdWh.status, 201);
+    const whId = createdWh.data.webhook.id;
 
-      const testRes = await req(`/api/projects/TESTP/webhooks/${whId}/test`, { method: 'POST' });
-      assert.equal(testRes.status, 200);
-      assert.equal(testRes.data.delivery.ok, true);
-      assert.equal(testRes.data.delivery.status_code, 200);
+    const listed = await req('/api/projects/TESTP/webhooks');
+    assert.equal(listed.status, 200);
+    assert.ok(listed.data.webhooks.some((w: { id: number; has_secret: number }) => w.id === whId && w.has_secret === 1));
 
-      assert.equal(received.length, 1);
-      const expectedSig = 'sha256=' + crypto.createHmac('sha256', secret).update(received[0].raw).digest('hex');
-      assert.equal(received[0].headers['x-tasklog-signature-256'], expectedSig);
-      assert.equal(received[0].headers['x-tasklog-event'], 'webhook.test');
+    const patched = await req(`/api/projects/TESTP/webhooks/${whId}`, {
+      method: 'PATCH',
+      body: { name: '更新後Webhook', active: false },
+    });
+    assert.equal(patched.status, 200);
 
-      const issRes = await req('/api/projects/TESTP/issues', {
-        method: 'POST',
-        body: { summary: 'Webhook連動検証タスク' },
-      });
-      assert.equal(issRes.status, 201);
-      await eventually(() => assert.equal(received.length, 2));
-      assert.equal(received[1].headers['x-tasklog-event'], 'issue.created');
-      assert.equal(received[1].json.content.summary, 'Webhook連動検証タスク');
-
-      await eventually(async () => {
-        const deliv = await req(`/api/projects/TESTP/webhooks/${whId}/deliveries`);
-        assert.equal(deliv.status, 200);
-        assert.ok(deliv.data.deliveries.length >= 2);
-      });
-
-      const delWh = await req(`/api/projects/TESTP/webhooks/${whId}`, { method: 'DELETE' });
-      assert.equal(delWh.status, 200);
-    } finally {
-      receiver.close();
-    }
+    const delWh = await req(`/api/projects/TESTP/webhooks/${whId}`, { method: 'DELETE' });
+    assert.equal(delWh.status, 200);
   });
 
   it('supports issue templates CRUD, IP restriction enforcement, and OIDC SSO redirect', async () => {
@@ -512,9 +695,10 @@ describe('Tasklog API', () => {
       method: 'PATCH',
       body: {
         sso_enabled: true,
-        sso_protocol: 'oidc',
         sso_provider_name: 'Google Workspace',
+        sso_issuer: 'https://accounts.google.com',
         sso_login_url: 'https://accounts.google.com/o/oauth2/v2/auth',
+        sso_token_url: 'https://oauth2.googleapis.com/token',
         sso_client_id: 'tasklog-oidc-client',
       },
     });
@@ -602,19 +786,24 @@ describe('Tasklog API', () => {
     }
 
     beforeAll(async () => {
-      apiKey = (await req('/api/auth/me')).data.user.api_key;
+      apiKey = adminApiKey;
       const member = await req('/api/auth/login', {
         method: 'POST',
         cookie: null,
         body: { email: 'sato@tasklog.example', password: PASSWORD },
       });
       assert.equal(member.status, 200);
-      memberKey = member.data.user.api_key;
+      const memberCookie = sessionCookie(member);
+      const memberKeyRes = await req('/api/users/me/api-keys', { method: 'POST', cookie: memberCookie, body: { memo: 'sato-cli' } });
+      assert.equal(memberKeyRes.status, 201);
+      memberKey = memberKeyRes.data.api_key.api_key;
       memberId = member.data.user.id;
       configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tasklog-cli-e2e-'));
 
       const project = await req('/api/projects', { method: 'POST', body: { name: 'ツール連携', project_key: 'TOOL' } });
       assert.equal(project.status, 201);
+      const addedMember = await req('/api/projects/TOOL/members', { method: 'POST', body: { user_id: memberId, role: 'member' } });
+      assert.equal(addedMember.status, 201);
       for (const [setting, name] of [
         ['milestones', 'v1.0'],
         ['categories', 'バックエンド'],
@@ -644,7 +833,7 @@ describe('Tasklog API', () => {
     it('changes the settings of a linked GitHub repository without ever returning its secrets', async () => {
       const added = await req('/api/projects/TOOL/git/repos', {
         method: 'POST',
-        body: { full_name: 'https://github.com/acme/widgets.git', access_token: 'ghp_original' },
+        body: { full_name: 'https://github.com/acme/widgets.git', access_token: 'ghp_original', webhook_secret: 'hook-init' },
       });
       assert.equal(added.status, 201);
       const repoPath = `/api/projects/TOOL/git/repos/${added.data.repo.id}`;
@@ -965,6 +1154,19 @@ describe('Tasklog API', () => {
       assert.ok(byId(2).tools.every((tool: { name: string }) => OPERATIONS.find((op) => op.tool === tool.name)!.group === 'issue'));
       assert.equal(JSON.parse(byId(3).content[0].text).issue.summary, 'MCP から登録した課題');
     });
+  });
+
+  it('gives CORS headers to the Chrome extension and to no web page', async () => {
+    const extension = await req('/api/health', {
+      cookie: null,
+      headers: { Origin: 'chrome-extension://abcdefghijklmnopabcdefghijklmnop' },
+    });
+    assert.equal(extension.headers.get('Access-Control-Allow-Origin'), 'chrome-extension://abcdefghijklmnopabcdefghijklmnop');
+    for (const origin of ['https://example.backlog.com', 'https://backlog.com.attacker.example', 'https://attacker.example']) {
+      const page = await req('/api/health', { cookie: null, headers: { Origin: origin } });
+      assert.equal(page.status, 200, origin);
+      assert.equal(page.headers.get('Access-Control-Allow-Origin'), null, origin);
+    }
   });
 
   it('answers unknown API paths with a JSON 404 and serves the SPA for page URLs', async () => {

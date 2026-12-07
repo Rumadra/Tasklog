@@ -54,10 +54,18 @@ export const DELETE = defineHandler(async (c) => {
   const id = digitsParam(c, 'id');
   if (id === null) return projectFallback(c);
   const { env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, user, project } = await requireProject(c);
   if (denied) return denied;
   const docId = Number(id);
   if (!docId) return apiNotFound(c);
+
+  const existing = await env.DB.prepare('SELECT id, created_by FROM documents WHERE id = ? AND project_id = ?')
+    .bind(docId, project.id)
+    .first<Pick<DocumentRow, 'id' | 'created_by'>>();
+  if (!existing) return error('ドキュメントが見つかりません', 404);
+  if (user.role === 'guest' && existing.created_by !== user.id) {
+    return error('ゲストは他のメンバーが作成したドキュメントを削除できません', 403);
+  }
 
   await env.DB.prepare('DELETE FROM documents WHERE id = ? AND project_id = ?').bind(docId, project.id).run();
   return json({ ok: true });

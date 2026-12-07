@@ -1,5 +1,22 @@
-import { api, state, esc, toast, openModal, navigate, copyText, avatarHtml, formatDateTime, ICONS } from '../api.ts';
+import {
+  api,
+  state,
+  esc,
+  safeColor,
+  toast,
+  openModal,
+  navigate,
+  copyText,
+  avatarHtml,
+  formatDateTime,
+  ICONS,
+  isSpaceAdmin,
+  canManageProject,
+} from '../api.ts';
 import type { ApiData } from '../api.ts';
+import { renderLoginHistoryTab, renderMfaTab, renderPasswordTab } from './account-security.ts';
+import { CUSTOM_FIELD_TYPE_LABELS } from './custom-fields.ts';
+import '../css/apikeys.css';
 
 export async function renderProjectSettings(
   container: HTMLElement,
@@ -28,6 +45,7 @@ export async function renderProjectSettings(
     state.projectMeta = meta;
     const allUsersRes = await api('/api/users');
     const allUsers = allUsersRes.users || [];
+    const teams: ApiData[] = tab === 'members' ? (await api('/api/teams')).teams : [];
     const p = meta.project;
 
     let bodyHtml = '';
@@ -38,7 +56,7 @@ export async function renderProjectSettings(
             <h2 style="margin:0 0 4px;font-size:17px;">基本設定</h2>
             <a href="/projects/${esc(projectKey)}" data-nav="/projects/${esc(projectKey)}" class="text-xs" style="display:inline-flex;align-items:center;gap:4px;">${ICONS.undo} プロジェクトホームに戻る</a>
           </div>
-          <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="btn">プロジェクト設定・全データをエクスポート</a>
+          <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="btn" title="課題・コメント・Wiki・種別・状態・カテゴリー・マイルストーン・カスタム属性・関連課題・メンバーを含みます。ファイル・ドキュメント・テンプレート・Webhook・Git連携は含みません。">プロジェクトをJSONエクスポート</a>
         </div>
 
         <form id="proj-general-form" style="max-width:640px;">
@@ -108,11 +126,21 @@ export async function renderProjectSettings(
                 <select class="form-control" name="role" style="width:150px;">
                   <option value="member">メンバー</option>
                   <option value="admin">プロジェクト管理者</option>
-                  <option value="guest">ゲスト</option>
                 </select>
                 <button type="submit" class="btn btn-primary">追加</button>
               </form>`
             : '<p class="text-xs text-muted mb-3">スペース内の全ユーザーが参加済みです。新しいユーザーは「スペース設定 → ユーザー」から追加できます。</p>'
+        }
+        ${
+          teams.length
+            ? `<form id="add-team-form" class="flex gap-2 mb-3" style="max-width:600px;">
+                <select class="form-control" name="team_id" style="flex:1;" aria-label="チーム">
+                  ${teams.map((t) => `<option value="${t.id}">${esc(t.name)}（${t.members.length}名）</option>`).join('')}
+                </select>
+                <button type="submit" class="btn">チームのメンバーを追加</button>
+              </form>
+              <p class="text-xs text-muted mb-3">チームのいまのメンバーを、メンバー権限でまとめて追加します。あとからチームに入った人は自動では追加されません。</p>`
+            : ''
         }
         <table class="data-table" style="border:1px solid #e5e5e5;">
           <thead><tr><th>ユーザー</th><th>メールアドレス</th><th>権限</th><th style="width:86px;">操作</th></tr></thead>
@@ -123,7 +151,7 @@ export async function renderProjectSettings(
               <tr>
                 <td><div class="flex items-center gap-2">${avatarHtml(m.name, m.avatar_color, 'avatar-sm')} <strong>${esc(m.name)}</strong></div></td>
                 <td class="text-muted">${esc(m.email)}</td>
-                <td>${m.role === 'admin' ? '管理者' : m.role === 'guest' ? 'ゲスト' : 'メンバー'}</td>
+                <td>${m.role === 'admin' ? '管理者' : 'メンバー'}</td>
                 <td><button type="button" class="btn btn-xs" data-rm-mem="${m.id}">外す</button></td>
               </tr>
             `
@@ -168,7 +196,7 @@ export async function renderProjectSettings(
         <table class="data-table" style="max-width:560px;border:1px solid #e5e5e5;">
           <thead><tr><th>種別</th><th>カラー</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
-            ${meta.issueTypes.map((t: ApiData) => `<tr><td><span class="pill pill-type" style="background:${esc(t.color)}">${esc(t.name)}</span></td><td class="text-xs text-muted"><code>${esc(t.color)}</code></td><td><button type="button" class="btn btn-xs" data-del-type="${t.id}">削除</button></td></tr>`).join('')}
+            ${meta.issueTypes.map((t: ApiData) => `<tr><td><span class="pill pill-type" style="background:${safeColor(t.color, '#7EA800')}">${esc(t.name)}</span></td><td class="text-xs text-muted"><code>${esc(t.color)}</code></td><td><button type="button" class="btn btn-xs" data-del-type="${t.id}">削除</button></td></tr>`).join('')}
           </tbody>
         </table>
       `;
@@ -184,7 +212,7 @@ export async function renderProjectSettings(
         <table class="data-table" style="max-width:580px;border:1px solid #e5e5e5;">
           <thead><tr><th>状態</th><th>完了扱い</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
-            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="background:${esc(s.color)}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
+            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="background:${safeColor(s.color, '#4488C5')}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
           </tbody>
         </table>
       `;
@@ -233,6 +261,10 @@ export async function renderProjectSettings(
             <select class="form-control" name="default_priority_id" style="width:110px;">
               ${state.priorities.map((pr) => `<option value="${pr.id}" ${pr.id === 3 ? 'selected' : ''}>優先度: ${esc(pr.name)}</option>`).join('')}
             </select>
+            <select class="form-control" name="default_assignee_id" style="width:170px;">
+              <option value="">担当者（指定なし）</option>
+              ${meta.members.map((m: ApiData) => `<option value="${m.id}">担当者: ${esc(m.name)}</option>`).join('')}
+            </select>
           </div>
           <div class="form-group mb-2">
             <input class="form-control" name="summary_template" placeholder="件名テンプレート（例: [Bug] 〇〇画面でエラーが発生する）" />
@@ -243,7 +275,7 @@ export async function renderProjectSettings(
           <button type="submit" class="btn btn-primary btn-sm">テンプレートを追加</button>
         </form>
         <table class="data-table" style="max-width:740px;border:1px solid #e5e5e5;">
-          <thead><tr><th>テンプレート名</th><th>件名テンプレート</th><th style="width:86px;">操作</th></tr></thead>
+          <thead><tr><th>テンプレート名</th><th>件名テンプレート</th><th>担当者</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
             ${
               tpls.length
@@ -252,11 +284,12 @@ export async function renderProjectSettings(
                       (t: ApiData) => `<tr>
                     <td><strong>${esc(t.name)}</strong></td>
                     <td class="text-xs text-muted">${esc(t.summary_template || '-')}</td>
+                    <td class="text-xs">${esc(meta.members.find((m: ApiData) => m.id === t.default_assignee_id)?.name || '')}</td>
                     <td><button type="button" class="btn btn-xs" data-del-tpl="${t.id}">削除</button></td>
                   </tr>`
                     )
                     .join('')
-                : '<tr><td colspan="3" class="text-muted">テンプレートはまだ登録されていません</td></tr>'
+                : '<tr><td colspan="4" class="text-muted">テンプレートはまだ登録されていません</td></tr>'
             }
           </tbody>
         </table>
@@ -264,20 +297,31 @@ export async function renderProjectSettings(
     } else if (tab === 'custom') {
       bodyHtml = `
         <h2 style="margin:0 0 14px;font-size:17px;">カスタム属性</h2>
-        <form id="add-cf-form" class="flex gap-2 mb-3" style="flex-wrap:wrap;max-width:600px;">
-          <input class="form-control" name="name" required placeholder="属性名（例: 環境 / 顧客名）" style="flex:1;" />
-          <select class="form-control" name="field_type" style="width:140px;">
-            <option value="text">文字列</option>
-            <option value="textarea">文章</option>
-            <option value="number">数値</option>
-            <option value="date">日付</option>
-          </select>
-          <button type="submit" class="btn btn-primary">追加</button>
+        <p class="text-sm text-muted" style="margin:0 0 10px;">追加した属性は課題の追加・編集画面に入力欄として表示され、課題の詳細に表示されます。</p>
+        <form id="add-cf-form" class="mb-3" style="max-width:600px;">
+          <div class="flex gap-2" style="flex-wrap:wrap;">
+            <input class="form-control" name="name" required placeholder="属性名（例: 環境 / 顧客名）" style="flex:1;" />
+            <select class="form-control" name="field_type" id="cf-type-sel" style="width:140px;">
+              ${Object.entries(CUSTOM_FIELD_TYPE_LABELS)
+                .map(([value, label]) => `<option value="${value}">${label}</option>`)
+                .join('')}
+            </select>
+            <label class="flex items-center gap-1 text-sm"><input type="checkbox" name="required" /> 必須</label>
+            <button type="submit" class="btn btn-primary">追加</button>
+          </div>
+          <textarea class="form-control mt-2" name="options" id="cf-options-in" style="display:none;min-height:80px;" placeholder="選択肢を1行に1つ入力"></textarea>
         </form>
         <table class="data-table" style="max-width:600px;border:1px solid #e5e5e5;">
-          <thead><tr><th>属性名</th><th>タイプ</th><th style="width:86px;">操作</th></tr></thead>
+          <thead><tr><th>属性名</th><th>タイプ</th><th>必須</th><th style="width:86px;">操作</th></tr></thead>
           <tbody>
-            ${(meta.customFields || []).map((cf: ApiData) => `<tr><td><strong>${esc(cf.name)}</strong></td><td>${esc(cf.field_type)}</td><td><button type="button" class="btn btn-xs" data-del-cf="${cf.id}">削除</button></td></tr>`).join('') || '<tr><td colspan="3" class="text-muted">カスタム属性は未登録です</td></tr>'}
+            ${
+              (meta.customFields || [])
+                .map(
+                  (cf: ApiData) =>
+                    `<tr><td><strong>${esc(cf.name)}</strong></td><td>${esc(CUSTOM_FIELD_TYPE_LABELS[cf.field_type] || cf.field_type)}${cf.field_type === 'select' ? `<div class="text-xs text-muted">${esc((cf.options || []).join(' / '))}</div>` : ''}</td><td>${cf.required ? '必須' : ''}</td><td><button type="button" class="btn btn-xs" data-del-cf="${cf.id}">削除</button></td></tr>`
+                )
+                .join('') || '<tr><td colspan="4" class="text-muted">カスタム属性は未登録です</td></tr>'
+            }
           </tbody>
         </table>
       `;
@@ -391,8 +435,8 @@ export async function renderProjectSettings(
 
         <!-- Inbound Email-to-Issue -->
         <div class="card card-body" style="max-width:820px;">
-          <div style="font-weight:700;margin-bottom:6px;display:flex;align-items:center;gap:6px;">${ICONS.mail} メール受信による課題起票（Cloudflare Email Routing）</div>
-          <p class="text-xs text-muted" style="margin:0;">Cloudflare Email Routing で <code>${esc(projectKey.toLowerCase())}@your-domain</code> を本 Worker にルーティングすると、受信メールから自動でこのプロジェクトに課題を登録します（件名に <code>[${esc(projectKey)}-12]</code> を含めると該当課題へコメント追記）。</p>
+          <div style="font-weight:700;margin-bottom:6px;display:flex;align-items:center;gap:6px;">${ICONS.mail} メール受信による課題起票</div>
+          <p class="text-xs text-muted" style="margin:0;"><code>issues+${esc(projectKey.toLowerCase())}@&lt;メールドメイン&gt;</code> 宛てのメールから、このプロジェクトに課題を登録します。メールドメインは <code>void.config.ts</code> の <code>email.from</code> のドメインで、<code>void deploy</code> が受信設定をします。ドメインがゾーンの apex なら <code>${esc(projectKey.toLowerCase())}@&lt;ドメイン&gt;</code> 宛ても受け付けます。件名に <code>[${esc(projectKey)}-12]</code> のように課題キーを含めると、その課題にコメントとして追記します。</p>
         </div>
       `;
     } else if (tab === 'migration') {
@@ -404,7 +448,7 @@ export async function renderProjectSettings(
             <div class="card-body">
               <p class="text-sm text-muted" style="margin-top:0;">リポジトリ内の <code>chrome-extension/</code> をChromeに読み込むと、ログイン中のBacklog画面から<strong>1クリックで全プロジェクト・全課題・全コメント・全Wikiをエクスポート＆Tasklogへ直接送信</strong>できます。</p>
               <div class="flex gap-2 items-center" style="flex-wrap:wrap;">
-                <a href="/space-settings?tab=api" data-nav="/space-settings?tab=api" class="btn btn-sm">${ICONS.key} 連携用 Tasklog APIキーを確認</a>
+                <a href="/space-settings?tab=api" data-nav="/space-settings?tab=api" class="btn btn-sm">${ICONS.key} Tasklog の API キーを発行・確認</a>
                 <label class="btn btn-primary btn-sm" style="cursor:pointer;">
                   ${ICONS.download} エクスポートJSONを取り込む（単体 / 複数プロジェクト対応）
                   <input type="file" id="mig-json-file" accept=".json" style="display:none;" />
@@ -416,7 +460,7 @@ export async function renderProjectSettings(
           <div class="card">
             <div class="card-header"><span>2. Backlog API v2 から直接インポート</span></div>
             <div class="card-body">
-              <p class="text-sm text-muted" style="margin-top:0;">BacklogのドメインとAPIキーを入力するだけで、プロジェクト設定・種別・状態・カテゴリー・マイルストーン・課題・Wikiを一括移行します。</p>
+              <p class="text-sm text-muted" style="margin-top:0;">BacklogのドメインとAPIキーから、種別・状態・カテゴリー・マイルストーン・課題（最大500件）・Wiki（最大50ページ）を新しいプロジェクトに移行します。課題のコメントと添付ファイルは移行されません。コメントも移すには 1. のChrome拡張機能を使ってください。</p>
               <form id="mig-api-form">
                 <div class="flex gap-2 mb-2" style="flex-wrap:wrap;">
                   <input class="form-control" name="domain" placeholder="example.backlog.com" style="max-width:220px;" required />
@@ -432,10 +476,11 @@ export async function renderProjectSettings(
             <div class="card-header"><span>3. CSVインポート / プロジェクトJSONバックアップ</span></div>
             <div class="card-body flex gap-3 items-center" style="flex-wrap:wrap;">
               <label class="btn btn-sm" style="cursor:pointer;">
-                ${ICONS.file} Backlog CSVを取り込む（このプロジェクトに追加）
+                ${ICONS.file} 課題CSVを取り込む（このプロジェクトに追加 / Backlog・Tasklog形式）
                 <input type="file" id="mig-csv-file" accept=".csv" style="display:none;" />
               </label>
               <a class="btn btn-sm" href="/api/projects/${encodeURIComponent(projectKey)}/export/json">${ICONS.upload} このプロジェクトをJSONエクスポート</a>
+              <p class="text-xs text-muted" style="margin:0;flex-basis:100%;">JSONには課題・コメント（変更履歴を含む）・Wiki・種別・状態・カテゴリー・マイルストーン・カスタム属性・関連課題・メンバーが入ります。ファイル・ドキュメント・テンプレート・Webhook・Git連携は含みません。</p>
             </div>
           </div>
         </div>
@@ -521,11 +566,37 @@ export async function renderProjectSettings(
     };
 
     bindPost('#add-member-form', `/api/projects/${encodeURIComponent(projectKey)}/members`);
+    const addTeamForm = container.querySelector<HTMLFormElement>('#add-team-form');
+    if (addTeamForm) {
+      addTeamForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        try {
+          const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/members`, {
+            method: 'POST',
+            body: { team_id: Number(addTeamForm.team_id.value) },
+          });
+          toast(res.added ? `${res.team} の ${res.added} 名を追加しました` : `${res.team} のメンバーは全員参加済みです`);
+          if (reloadMeta) await reloadMeta();
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
     bindPost('#add-type-form', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
     bindPost('#add-status-form', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
     bindPost('#add-cat-form', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
     bindPost('#add-ms-form', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
     bindPost('#add-cf-form', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
+    const cfTypeSel = container.querySelector<HTMLSelectElement>('#cf-type-sel');
+    const cfOptionsIn = container.querySelector<HTMLTextAreaElement>('#cf-options-in');
+    if (cfTypeSel && cfOptionsIn) {
+      cfTypeSel.onchange = () => {
+        const isSelect = cfTypeSel.value === 'select';
+        cfOptionsIn.style.display = isSelect ? '' : 'none';
+        cfOptionsIn.required = isSelect;
+      };
+    }
     bindPost('#add-template-form', `/api/projects/${encodeURIComponent(projectKey)}/templates`);
 
     // Outbound Webhook bindings
@@ -620,8 +691,15 @@ export async function renderProjectSettings(
         try {
           toast('Backlog APIから移行を実行中...');
           const res = await api('/api/migration/backlog-api/import', { method: 'POST', body });
-          toast(`移行完了: ${res.project.project_key} (課題 ${res.counts.issues}件 / Wiki ${res.counts.wikis}件)`);
+          toast(`移行しました: ${res.project.project_key} (課題 ${res.counts.issues}件 / Wiki ${res.counts.wikis}件${invitedNote(res)})`);
           navigate(`/projects/${res.project.project_key}`);
+          const notes: string[] = res.warnings;
+          if (notes.length > 0) {
+            openModal(
+              'Backlogからの移行結果',
+              `<ul class="text-sm" style="margin:0;padding-left:20px;">${notes.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`
+            );
+          }
         } catch (err) {
           toast((err as Error).message, 'error');
         }
@@ -635,12 +713,18 @@ export async function renderProjectSettings(
         if (!file) return;
         try {
           const parsed = JSON.parse(await file.text());
-          const res = await api('/api/migration/json/import', { method: 'POST', body: parsed });
+          const exported = exportedUsersOf(parsed);
+          const userLinks = exported.length > 0 ? await chooseUserLinks(exported) : {};
+          if (!userLinks) return;
+          const res = await api('/api/migration/json/import', { method: 'POST', body: { ...parsed, user_links: userLinks } });
           if (res.multiProject) {
-            toast(`${res.projects.length}プロジェクトを一括インポートしました！`);
+            const invited = res.users?.invited ? `（招待待ち ${res.users.invited}人）` : '';
+            toast(`${res.projects.length}プロジェクトを一括インポートしました！${invited}`);
             navigate('/');
           } else {
-            toast(`インポート完了: ${res.project.project_key} (課題 ${res.counts.issues}件 / コメント ${res.counts.comments}件)`);
+            toast(
+              `インポート完了: ${res.project.project_key} (課題 ${res.counts.issues}件 / コメント ${res.counts.comments}件${invitedNote(res)})`
+            );
             navigate(`/projects/${res.project.project_key}`);
           }
         } catch (err) {
@@ -657,8 +741,19 @@ export async function renderProjectSettings(
         try {
           const csv = await file.text();
           const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/import/csv`, { method: 'POST', body: { csv } });
-          toast(`CSVから ${res.imported} 件の課題を取り込みました`);
+          toast(`CSVから ${res.imported} 件の課題を取り込みました${res.skipped ? `（${res.skipped}件は取り込めませんでした）` : ''}`);
           navigate(`/projects/${projectKey}/issues`);
+          const notes: string[] = res.warnings;
+          if (notes.length > 0 || res.ignoredColumns.length > 0) {
+            openModal(
+              'CSV取り込みの結果',
+              `${notes.length > 0 ? `<ul class="text-sm" style="margin:0 0 12px;padding-left:20px;">${notes.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}${
+                res.ignoredColumns.length > 0
+                  ? `<p class="text-xs text-muted" style="margin:0;">読み込まなかった列: ${esc(res.ignoredColumns.join('、'))}</p>`
+                  : ''
+              }`
+            );
+          }
         } catch (err) {
           toast((err as Error).message, 'error');
         }
@@ -669,19 +764,122 @@ export async function renderProjectSettings(
   await load();
 }
 
+/** A person an export file names, as the user-linking dialog lists them. */
+interface ExportedUser {
+  ref: string;
+  name: string;
+  email: string;
+}
+
+function exportedUsersOf(parsed: ApiData): ExportedUser[] {
+  const bundles: ApiData[] = Array.isArray(parsed?.projects) ? parsed.projects : [parsed];
+  const byRef = new Map<string, ExportedUser>();
+  for (const bundle of bundles) {
+    for (const u of Array.isArray(bundle?.users) ? bundle.users : []) {
+      const ref = String(u?.ref ?? '');
+      if (!ref || byRef.has(ref)) continue;
+      byRef.set(ref, { ref, name: String(u.name || ref), email: String(u.email || '').toLowerCase() });
+    }
+  }
+  return [...byRef.values()];
+}
+
+/**
+ * Asks which Tasklog user each exported user stands for, preselecting the user with the same email address.
+ * Resolves to the import's `user_links` (a user id, or null for no link; a ref left out gets an invite-pending
+ * account), or to null when the dialog is closed without importing.
+ */
+async function chooseUserLinks(exported: ExportedUser[]): Promise<Record<string, number | null> | null> {
+  const admin = isSpaceAdmin();
+  const [active, invited] = await Promise.all([
+    api('/api/users'),
+    admin ? api('/api/users?status=invited') : Promise.resolve({ users: [] }),
+  ]);
+  const candidates: { id: number; name: string; email: string; invited: boolean }[] = [
+    ...active.users.map((u: ApiData) => ({ id: u.id, name: u.name, email: u.email, invited: false })),
+    ...invited.users.map((u: ApiData) => ({ id: u.id, name: u.name, email: u.email, invited: true })),
+  ];
+  const rows = exported
+    .map((u) => {
+      const match = candidates.find((cand) => u.email && cand.email.toLowerCase() === u.email);
+      const canInvite = admin && !!u.email && !match;
+      const options = [
+        canInvite ? '<option value="invite" selected>招待待ちとして追加</option>' : '',
+        `<option value="none" ${!match && !canInvite ? 'selected' : ''}>割り当てない（担当者なし）</option>`,
+        ...candidates.map(
+          (cand) =>
+            `<option value="${cand.id}" ${cand === match ? 'selected' : ''}>${esc(cand.name)}${cand.invited ? '（招待待ち）' : ''} (${esc(cand.email)})</option>`
+        ),
+      ].join('');
+      return `<tr>
+          <td><div>${esc(u.name)}</div><div class="text-xs text-muted">${esc(u.email)}</div></td>
+          <td><select class="form-control" data-user-ref="${esc(u.ref)}">${options}</select></td>
+        </tr>`;
+    })
+    .join('');
+
+  return new Promise((resolve) => {
+    let submitted = false;
+    openModal(
+      'ユーザーの割り当て',
+      `<p class="text-sm text-muted" style="margin-top:0;">メールアドレスが一致する人は自動で選んであります。${admin ? '課題の担当者・登録者・コメントの投稿者に反映されます。' : '課題の担当者に反映されます。'}</p>
+       ${admin ? '' : '<p class="text-sm">スペース管理者でないため新しいユーザーは追加できません。一致しない人は割り当てずに取り込みます。担当者は割り当てどおりになりますが、課題の登録者とコメントの投稿者はあなたになります。元の登録者・投稿者のまま取り込むときは、スペース管理者が実行してください。</p>'}
+       <div style="max-height:55vh;overflow:auto;">
+         <table class="data-table">
+           <thead><tr><th>取り込み元のユーザー</th><th style="width:55%;">Tasklogのユーザー</th></tr></thead>
+           <tbody>${rows}</tbody>
+         </table>
+       </div>
+       <div class="flex gap-2" style="justify-content:flex-end;margin-top:14px;">
+         <button type="button" class="btn" id="user-links-cancel">キャンセル</button>
+         <button type="button" class="btn btn-primary" id="user-links-submit">取り込みを開始</button>
+       </div>`,
+      (dlg, close) => {
+        dlg.addEventListener('close', () => {
+          if (!submitted) resolve(null);
+        });
+        dlg.querySelector<HTMLElement>('#user-links-cancel')!.onclick = close;
+        dlg.querySelector<HTMLElement>('#user-links-submit')!.onclick = () => {
+          const links: Record<string, number | null> = {};
+          dlg.querySelectorAll<HTMLSelectElement>('[data-user-ref]').forEach((sel) => {
+            if (sel.value === 'invite') return;
+            links[sel.dataset.userRef!] = sel.value === 'none' ? null : Number(sel.value);
+          });
+          submitted = true;
+          close();
+          resolve(links);
+        };
+      }
+    );
+  });
+}
+
+/** The import toast's note on the accounts the import added. */
+function invitedNote(res: ApiData): string {
+  const n = res.users?.invited || 0;
+  return n > 0 ? ` / 招待待ち ${n}人` : '';
+}
+
+const ADMIN_SPACE_TABS = new Set(['space', 'usage']);
+const ROLE_LABELS: Record<string, string> = { admin: '管理者', member: '一般', guest: 'ゲスト' };
+const ACCOUNT_SECURITY_TABS = new Set(['password', 'mfa', 'login-history']);
+
 export async function renderSpaceSettings(container: HTMLElement, initialTab = 'space') {
   let tab = initialTab || 'space';
 
   async function load() {
-    const [me, usersRes, usage, teamsRes, projsRes] = await Promise.all([
+    const [me, usersRes, teamsRes, projsRes] = await Promise.all([
       api('/api/bootstrap'),
       api('/api/users'),
-      api('/api/space/usage'),
       api('/api/teams').catch(() => ({ teams: [] })),
       api('/api/projects'),
     ]);
     state.space = me.space;
     state.user = me.user;
+    const isAdmin = isSpaceAdmin();
+    if (!isAdmin && ADMIN_SPACE_TABS.has(tab)) tab = 'api';
+    const usage = tab === 'usage' ? await api('/api/space/usage') : null;
+    const space = tab === 'space' ? (await api('/api/space')).space : null;
     const users = usersRes.users || [];
     const teams = teamsRes.teams || [];
     const projects = projsRes.projects || [];
@@ -697,22 +895,28 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
         </div>
         <form id="space-form" style="max-width:520px;">
           <div class="form-group">
-            <label class="form-label">スペース名</label>
-            <input class="form-control" name="space_name" value="${esc(state.space?.space_name || '')}" required />
+            <label class="form-label">スペース名（ヘッダーとダッシュボードに表示）</label>
+            <input class="form-control" name="space_name" value="${esc(space.space_name)}" maxlength="100" required />
           </div>
           <div class="form-group">
-            <label class="form-label">デフォルトテーマ</label>
+            <label class="form-label">デフォルトテーマ（プロジェクトの外の画面）</label>
             <select class="form-control" name="theme">
-              ${state.themes.map((t) => `<option value="${t.id}" ${state.space?.theme === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+              ${state.themes.map((t) => `<option value="${t.id}" ${space.theme === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
             </select>
           </div>
           <div class="form-group">
-            <label class="form-label">スペース共通 GitHub Personal Access Token（任意）</label>
-            <input class="form-control" type="password" name="github_default_token" placeholder="ghp_... (空欄なら既存維持)" />
+            <label class="form-label">スペース共通 GitHub Personal Access Token（${space.has_github_token ? '設定済み' : '未設定'}）</label>
+            <input class="form-control" type="password" name="github_default_token" placeholder="${space.has_github_token ? '変更する場合のみ入力' : 'ghp_...'}" />
+            <div class="text-xs text-muted mt-2">スペース管理者が連携したリポジトリのうち、トークンを登録していないもので、GitHub API の呼び出しに使います。</div>
+            ${
+              space.has_github_token
+                ? `<label class="flex items-center gap-2 mt-2" style="cursor:pointer;"><input type="checkbox" name="clear_github_default_token" /> 保存済みのトークンを削除する</label>`
+                : ''
+            }
           </div>
           <div class="form-group">
             <label class="flex items-center gap-2" style="cursor:pointer;">
-              <input type="checkbox" name="allow_signup" ${state.space?.allow_signup ? 'checked' : ''} /> 新規ユーザーのセルフ登録を許可する
+              <input type="checkbox" name="allow_signup" ${space.allow_signup ? 'checked' : ''} /> 新規ユーザーのセルフ登録を許可する（登録後は管理者の承認が必要）
             </label>
           </div>
           <button type="submit" class="btn btn-primary" style="min-width:110px;">保存</button>
@@ -746,6 +950,8 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
           </div>
         </div>
       `;
+    } else if (ACCOUNT_SECURITY_TABS.has(tab)) {
+      bodyHtml = '<div id="account-security-pane"></div>';
     } else if (tab === 'users') {
       bodyHtml = `
         <h2 style="margin:0 0 14px;font-size:17px;">ユーザー管理 (${users.length}名)</h2>
@@ -756,7 +962,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
                 <div class="flex gap-2" style="flex-wrap:wrap;">
                   <input class="form-control" name="name" required placeholder="氏名" style="width:150px;" />
                   <input class="form-control" name="email" type="email" required placeholder="メールアドレス" style="width:200px;" />
-                  <input class="form-control" name="password" type="password" required placeholder="初期パスワード(6文字〜)" style="width:165px;" />
+                  <input class="form-control" name="password" type="password" required minlength="${me.passwordMinLength || 8}" placeholder="初期パスワード(${me.passwordMinLength || 8}文字〜)" style="width:165px;" />
                   <select class="form-control" name="role" style="width:110px;">
                     <option value="member">メンバー</option>
                     <option value="admin">管理者</option>
@@ -770,40 +976,85 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
         <table class="data-table" style="max-width:740px;border:1px solid #e5e5e5;">
           <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th><th>権限</th></tr></thead>
           <tbody>
-            ${users.map((u: ApiData) => `<tr><td><div class="flex items-center gap-2">${avatarHtml(u.name, u.avatar_color, 'avatar-sm')} <strong>${esc(u.name)}</strong></div></td><td><code>@${esc(u.user_id)}</code></td><td class="text-muted">${esc(u.email)}</td><td>${esc(u.role)}</td></tr>`).join('')}
+            ${users.map((u: ApiData) => `<tr><td><div class="flex items-center gap-2">${avatarHtml(u.name, u.avatar_color, 'avatar-sm')} <strong>${esc(u.name)}</strong></div></td><td><code>@${esc(u.user_id)}</code></td><td class="text-muted">${esc(u.email)}</td><td>${esc(ROLE_LABELS[u.role] || u.role)}</td></tr>`).join('')}
           </tbody>
         </table>
       `;
     } else if (tab === 'teams') {
       bodyHtml = `
-        <h2 style="margin:0 0 14px;font-size:17px;">チーム管理 (${teams.length})</h2>
-        <form id="create-team-form" class="flex gap-2 mb-3" style="max-width:520px;">
-          <input class="form-control" name="name" required placeholder="新しいチーム名（例: フロントエンドチーム）" />
-          <button type="submit" class="btn btn-primary">追加</button>
-        </form>
+        <h2 style="margin:0 0 6px;font-size:17px;">チーム管理 (${teams.length})</h2>
+        <p class="text-xs text-muted" style="margin:0 0 14px;">チームは、プロジェクト設定の「参加ユーザー」でメンバーをまとめて追加するときに使います。</p>
+        ${
+          isAdmin
+            ? `<form id="create-team-form" class="flex gap-2 mb-3" style="max-width:520px;">
+                <input class="form-control" name="name" required placeholder="新しいチーム名（例: フロントエンドチーム）" />
+                <button type="submit" class="btn btn-primary">追加</button>
+              </form>`
+            : ''
+        }
         <div style="max-width:640px;display:flex;flex-direction:column;gap:10px;">
           ${
             teams.length
               ? teams
-                  .map(
-                    (t: ApiData) => `
-                  <div class="card card-body flex justify-between items-center">
-                    <div>
+                  .map((t: ApiData) => {
+                    const members: ApiData[] = t.members || [];
+                    const memberIds = new Set(members.map((m) => m.id));
+                    return `
+                  <div class="card card-body">
+                    <div class="flex justify-between items-center">
                       <strong>${esc(t.name)}</strong>
-                      <div class="text-xs text-muted mt-2">${(t.members || []).map((m: ApiData) => esc(m.name)).join(', ') || 'メンバー未設定'}</div>
+                      ${isAdmin ? `<button type="button" class="btn btn-xs" data-del-team="${t.id}">削除</button>` : ''}
                     </div>
-                    <button type="button" class="btn btn-xs" data-del-team="${t.id}">削除</button>
+                    <div class="flex gap-2 mt-2" style="flex-wrap:wrap;">
+                      ${
+                        members.length
+                          ? members
+                              .map(
+                                (m) =>
+                                  `<span class="team-member-chip">${esc(m.name)}${isAdmin ? `<button type="button" data-remove-member="${t.id}" data-member-id="${m.id}" title="チームから外す" aria-label="${esc(m.name)} をチームから外す">×</button>` : ''}</span>`
+                              )
+                              .join('')
+                          : '<span class="text-xs text-muted">メンバー未設定</span>'
+                      }
+                    </div>
+                    ${
+                      isAdmin
+                        ? `<select class="form-control mt-2" data-add-member="${t.id}" style="max-width:260px;">
+                            <option value="">+ メンバーを追加</option>
+                            ${users
+                              .filter((u: ApiData) => !memberIds.has(u.id))
+                              .map((u: ApiData) => `<option value="${u.id}">${esc(u.name)} (@${esc(u.user_id)})</option>`)
+                              .join('')}
+                          </select>`
+                        : ''
+                    }
                   </div>
-                `
-                  )
+                `;
+                  })
                   .join('')
               : '<div class="text-sm text-muted">チームはまだ作成されていません</div>'
           }
         </div>
       `;
     } else if (tab === 'api') {
+      const apiKeys: ApiData[] = (await api('/api/users/me/api-keys')).api_keys;
+      const mcpCommand = `claude mcp add --transport http tasklog ${location.origin}/api/mcp --header "Authorization: Bearer $TASKLOG_API_KEY"`;
+      const keyRows = apiKeys
+        .map(
+          (k) => `
+            <tr>
+              <td class="apikeys-key">${esc(k.api_key)}</td>
+              <td><button type="button" class="btn btn-xs" data-copy-api-key="${esc(k.api_key)}" title="コピー" aria-label="APIキーをコピー">${ICONS.copy}</button></td>
+              <td class="apikeys-memo-cell">${esc(k.memo)}</td>
+              <td>${esc(formatDateTime(k.created_at).slice(0, 10))}</td>
+              <td>${k.expires_at ? esc(formatDateTime(k.expires_at).slice(0, 16)) : '無期限'}${k.expired ? '<span class="apikeys-expired">期限切れ</span>' : ''}</td>
+              <td>${k.last_used_at ? esc(formatDateTime(k.last_used_at).slice(0, 16)) : '-'}</td>
+              <td><button type="button" class="btn btn-xs" data-del-api-key="${k.id}" data-memo="${esc(k.memo)}">削除</button></td>
+            </tr>`
+        )
+        .join('');
       bodyHtml = `
-        <h2 style="margin:0 0 10px;font-size:17px;">個人設定・APIキー</h2>
+        <h2 style="margin:0 0 10px;font-size:17px;">APIの設定</h2>
         <div class="card card-body mb-3" style="max-width:620px;">
           <div style="font-weight:700;margin-bottom:8px;display:flex;align-items:center;gap:6px;">${ICONS.mail} メール通知設定</div>
           <label class="flex items-center gap-2" style="cursor:pointer;">
@@ -811,15 +1062,39 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
             <span>担当割当・@メンション・コメント時にメール通知を受け取る</span>
           </label>
         </div>
-        <p class="text-sm text-muted mb-3">このAPIキーを使うと、REST API・<code>tasklog</code> CLI・AIエージェント（MCP）からTasklogを操作したり、<strong>Tasklog Chrome拡張機能</strong>でBacklogのデータを移行したりできます。</p>
-        <div class="card card-body" style="max-width:620px;">
-          <label class="form-label">あなたの Tasklog APIキー</label>
-          <div class="flex gap-2">
-            <input class="form-control" id="my-api-key-in" readonly value="${esc(state.user?.api_key || '')}" onclick="this.select()" style="font-family:ui-monospace,Menlo,monospace;" />
-            <button type="button" class="btn btn-primary" id="copy-my-apikey">コピー</button>
-          </div>
-          <div class="text-xs text-muted mt-2">エンドポイントURL: <code>${esc(location.origin)}</code></div>
-        </div>
+        <p class="text-sm text-muted mb-3">APIキーを使うと、REST API・<code>tasklog</code> CLI・AIエージェント（MCP）・<strong>Tasklog Chrome拡張機能</strong>からTasklogを操作できます。リクエストの <code>X-API-Key</code> または Bearer トークンとして送ってください。エンドポイントURL: <code>${esc(location.origin)}</code></p>
+        <section class="apikeys-section">
+          <h3 class="apikeys-heading">新しいAPIキーを発行</h3>
+          <form id="api-key-form" class="apikeys-form">
+            <div class="form-group">
+              <label class="form-label" for="api-key-memo">メモ</label>
+              <input class="form-control apikeys-memo" id="api-key-memo" name="memo" maxlength="100" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="api-key-expiry">有効期限</label>
+              <select class="form-control" id="api-key-expiry" name="expiry">
+                <option value="">無期限</option>
+                <option value="30">30日</option>
+                <option value="90">90日</option>
+                <option value="180">180日</option>
+                <option value="year">1年</option>
+                <option value="date">日付を指定</option>
+              </select>
+            </div>
+            <div class="form-group" id="api-key-date-group" hidden>
+              <label class="form-label" for="api-key-date">有効期限日</label>
+              <input class="form-control" type="date" id="api-key-date" name="expiry_date" />
+            </div>
+            <button type="submit" class="btn btn-primary">登録</button>
+          </form>
+        </section>
+        <section class="apikeys-section">
+          <h3 class="apikeys-heading">登録されたAPIキー</h3>
+          <table class="data-table apikeys-table">
+            <thead><tr><th>APIキー</th><th>コピー</th><th>メモ</th><th>登録日</th><th>有効期限</th><th>最終利用日</th><th>削除</th></tr></thead>
+            <tbody>${keyRows || '<tr><td colspan="7" class="text-muted">登録されたAPIキーはありません</td></tr>'}</tbody>
+          </table>
+        </section>
         <div class="card card-body mt-3" style="max-width:620px;">
           <div style="font-weight:700;margin-bottom:8px;">API・CLI・AIエージェント連携</div>
           <ul class="text-sm" style="margin:0 0 10px;padding-left:18px;line-height:1.9;">
@@ -847,8 +1122,8 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
               <tr>
                 <td><a href="/projects/${esc(p.project_key)}" data-nav="/projects/${esc(p.project_key)}" style="font-weight:700;">${esc(p.name)}</a></td>
                 <td><code>${esc(p.project_key)}</code></td>
-                <td class="text-xs text-muted">${esc(p.theme || 'fresh-green')}</td>
-                <td><a href="/projects/${esc(p.project_key)}/settings" data-nav="/projects/${esc(p.project_key)}/settings" class="btn btn-xs">設定</a></td>
+                <td class="text-xs text-muted">${esc(state.themes.find((t) => t.id === p.theme)?.name || p.theme || '')}</td>
+                <td>${canManageProject(p) ? `<a href="/projects/${esc(p.project_key)}/settings" data-nav="/projects/${esc(p.project_key)}/settings" class="btn btn-xs">設定</a>` : ''}</td>
               </tr>
             `
               )
@@ -861,15 +1136,22 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
     container.innerHTML = `
       <div class="settings-2pane">
         <aside class="settings-nav-pane">
-          <div class="settings-nav-group-title">${ICONS.settings} 全体設定</div>
+          ${
+            isAdmin
+              ? `<div class="settings-nav-group-title">${ICONS.settings} 全体設定</div>
           <button type="button" class="settings-nav-item ${tab === 'space' ? 'active' : ''}" data-sp-tab="space">スペース</button>
-          <button type="button" class="settings-nav-item ${tab === 'usage' ? 'active' : ''}" data-sp-tab="usage">容量使用状況</button>
+          <button type="button" class="settings-nav-item ${tab === 'usage' ? 'active' : ''}" data-sp-tab="usage">容量使用状況</button>`
+              : ''
+          }
 
           <div class="settings-nav-group-title">${ICONS.me} ユーザー設定</div>
           <button type="button" class="settings-nav-item ${tab === 'users' ? 'active' : ''}" data-sp-tab="users">ユーザー</button>
           <button type="button" class="settings-nav-item ${tab === 'teams' ? 'active' : ''}" data-sp-tab="teams">チーム</button>
 
           <div class="settings-nav-group-title">${ICONS.key} 個人設定</div>
+          <button type="button" class="settings-nav-item ${tab === 'password' ? 'active' : ''}" data-sp-tab="password">パスワード</button>
+          <button type="button" class="settings-nav-item ${tab === 'mfa' ? 'active' : ''}" data-sp-tab="mfa">2段階認証</button>
+          <button type="button" class="settings-nav-item ${tab === 'login-history' ? 'active' : ''}" data-sp-tab="login-history">ログイン履歴</button>
           <button type="button" class="settings-nav-item ${tab === 'api' ? 'active' : ''}" data-sp-tab="api">APIの設定</button>
 
           <div class="settings-nav-group-title">${ICONS.files} プロジェクト設定</div>
@@ -886,18 +1168,27 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
       };
     });
 
+    const securityPane = container.querySelector<HTMLElement>('#account-security-pane');
+    if (securityPane) {
+      if (tab === 'password') renderPasswordTab(securityPane, me.passwordMinLength || 8);
+      else if (tab === 'mfa') await renderMfaTab(securityPane);
+      else await renderLoginHistoryTab(securityPane);
+    }
+
     const spaceForm = container.querySelector<HTMLFormElement>('#space-form');
     if (spaceForm) {
       spaceForm.onsubmit = async (e: SubmitEvent) => {
         e.preventDefault();
         const body: Record<string, unknown> = Object.fromEntries(new FormData(spaceForm).entries());
         body.allow_signup = spaceForm.allow_signup.checked;
+        body.clear_github_default_token = !!spaceForm.querySelector<HTMLInputElement>('[name="clear_github_default_token"]')?.checked;
         if (!body.github_default_token) delete body.github_default_token;
         try {
           const res = await api('/api/space', { method: 'PATCH', body });
-          state.space = res.space;
-          document.body.setAttribute('data-theme', res.space.theme);
+          state.space = { ...state.space, ...res.space };
+          document.querySelector('.app-shell')?.setAttribute('data-project-theme', res.space.theme);
           toast('スペース設定を保存しました');
+          load();
         } catch (err) {
           toast((err as Error).message, 'error');
         }
@@ -933,6 +1224,25 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
         }
       };
     }
+    container.querySelectorAll<HTMLSelectElement>('[data-add-member]').forEach((sel) => {
+      sel.onchange = async () => {
+        if (!sel.value) return;
+        try {
+          await api(`/api/teams/${sel.dataset.addMember}/members`, { method: 'POST', body: { user_id: Number(sel.value) } });
+          toast('メンバーを追加しました');
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+        load();
+      };
+    });
+    container.querySelectorAll<HTMLElement>('[data-remove-member]').forEach((b) => {
+      b.onclick = async () => {
+        await api(`/api/teams/${b.dataset.removeMember}/members/${b.dataset.memberId}`, { method: 'DELETE' });
+        toast('チームから外しました');
+        load();
+      };
+    });
     container.querySelectorAll<HTMLElement>('[data-del-team]').forEach((b) => {
       b.onclick = async () => {
         if (!confirm('チームを削除しますか？')) return;
@@ -945,15 +1255,74 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
     const copyMcp = container.querySelector<HTMLElement>('#copy-mcp-command');
     if (copyMcp) {
       copyMcp.onclick = () => {
-        copyText(mcpCommand);
-        toast('コマンドをコピーしました');
+        if (!window.isSecureContext) {
+          toast('この接続ではクリップボードを使えません。コマンド文字列を選択してコピーしてください', 'error');
+          return;
+        }
+        void copyText(mcpCommand, 'コマンドをコピーしました');
       };
     }
-    const copyApi = container.querySelector<HTMLElement>('#copy-my-apikey');
-    if (copyApi) {
-      copyApi.onclick = () => {
-        copyText(state.user?.api_key || '');
-        toast('APIキーをコピーしました');
+    container.querySelectorAll<HTMLElement>('[data-copy-api-key]').forEach((b) => {
+      b.onclick = () => {
+        if (!window.isSecureContext) {
+          toast('この接続ではクリップボードを使えません。APIキーの文字列を選択してコピーしてください', 'error');
+          return;
+        }
+        void copyText(b.dataset.copyApiKey!, 'APIキーをコピーしました');
+      };
+    });
+    container.querySelectorAll<HTMLElement>('[data-del-api-key]').forEach((b) => {
+      b.onclick = async () => {
+        const label = b.dataset.memo ? `「${b.dataset.memo}」` : '';
+        if (!confirm(`APIキー${label}を削除しますか？このキーを使っている拡張機能やスクリプトは使えなくなります。`)) return;
+        try {
+          await api(`/api/users/me/api-keys/${b.dataset.delApiKey}`, { method: 'DELETE' });
+          toast('APIキーを削除しました');
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    });
+    const apiKeyForm = container.querySelector<HTMLFormElement>('#api-key-form');
+    if (apiKeyForm) {
+      const expirySelect = apiKeyForm.querySelector<HTMLSelectElement>('#api-key-expiry')!;
+      const dateGroup = apiKeyForm.querySelector<HTMLElement>('#api-key-date-group')!;
+      const dateInput = apiKeyForm.querySelector<HTMLInputElement>('#api-key-date')!;
+      expirySelect.onchange = () => {
+        dateGroup.hidden = expirySelect.value !== 'date';
+        const today = new Date();
+        dateInput.min = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+      };
+      apiKeyForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        let expiresAt: Date | null = null;
+        if (expirySelect.value === 'date') {
+          if (!dateInput.value) {
+            toast('有効期限の日付を選択してください', 'error');
+            return;
+          }
+          expiresAt = new Date(`${dateInput.value}T23:59:59`);
+          if (Number.isNaN(expiresAt.getTime())) {
+            toast('有効期限の日付が正しくありません', 'error');
+            return;
+          }
+        } else if (expirySelect.value === 'year') {
+          expiresAt = new Date();
+          expiresAt.setFullYear(expiresAt.getFullYear() + 1);
+        } else if (expirySelect.value) {
+          expiresAt = new Date(Date.now() + Number(expirySelect.value) * 24 * 60 * 60 * 1000);
+        }
+        try {
+          await api('/api/users/me/api-keys', {
+            method: 'POST',
+            body: { memo: apiKeyForm.memo.value, expires_at: expiresAt ? expiresAt.toISOString() : null },
+          });
+          toast('APIキーを登録しました');
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
       };
     }
     const emailNotifChk = container.querySelector<HTMLInputElement>('#my-email-notif-chk');

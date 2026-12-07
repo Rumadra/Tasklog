@@ -17,11 +17,11 @@ describe('demo seed', () => {
     const issues = count('issues');
     assert.equal(issues, 11);
 
-    const admin = sqlite.prepare("SELECT role, password_hash, api_key FROM users WHERE email = 'admin@tasklog.example'").get() as {
-      role: string;
-      password_hash: string;
-      api_key: string;
-    };
+    const admin = sqlite
+      .prepare(
+        "SELECT u.role, u.password_hash, k.api_key FROM users u JOIN api_keys k ON k.user_id = u.id WHERE u.email = 'admin@tasklog.example'"
+      )
+      .get() as { role: string; password_hash: string; api_key: string };
     assert.equal(admin.role, 'admin');
     assert.ok(admin.api_key.startsWith('pk_'));
     assert.equal(await verifyPassword(['tasklog', '123'].join(''), admin.password_hash), true);

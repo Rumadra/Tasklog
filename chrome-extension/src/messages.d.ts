@@ -17,6 +17,14 @@ interface ExportProgress {
 
 type ExportMode = 'download' | 'push';
 
+/** A person the export names; issues and comments point at them by `ref`, the Backlog user id. */
+interface BundleUser {
+  ref: string;
+  name: string;
+  email: string;
+  role: 'member' | 'guest';
+}
+
 type ExporterMessage =
   | { type: 'LIST_PROJECTS'; domain: string; apiKey: string }
   | {
@@ -54,6 +62,8 @@ type ExportProjectsResponse =
       totalIssues?: number;
       /** Set for `push`: the body Tasklog answered the import with. */
       result?: unknown;
+      /** What the export could not read from Backlog or carries only in part. */
+      warnings: string[];
     }
   | ExporterFailure;
 

@@ -187,6 +187,9 @@ input:focus {
   font-weight: 600;
   font-size: 11px;
   line-height: 1.5;
+  white-space: pre-line;
+  max-height: 220px;
+  overflow-y: auto;
 }
 .status.error {
   background: #fdecec;

@@ -2,6 +2,11 @@
    Tasklog design system (Cloudflare Workers, self-hosted)
    ========================================================================== */
 
+/* Latin text is set in Open Sans. Without the webfont it falls back to Hiragino Sans, which is wider and moves line breaks. */
+@import '@fontsource/open-sans/latin-400.css';
+@import '@fontsource/open-sans/latin-600.css';
+@import '@fontsource/open-sans/latin-700.css';
+
 :root {
   --global-header-bg: #edf4f0;
   --global-header-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
@@ -18,6 +23,8 @@
   --brand-primary-hover: #3d9a7f;
   --brand-dark: #393939;
   --brand-dark-hover: #222222;
+  /* The chosen option of a filter chip, a segmented toggle or a pager: the theme colour. */
+  --selected-bg: #2c9a7a;
 
   /* Surfaces & Text */
   --canvas-bg: #f0f0f0;
@@ -45,12 +52,19 @@
 }
 
 /* Per-Project Themes */
+[data-project-theme] {
+  --selected-bg: var(--brand-primary-hover);
+  /* Links, issue keys and table headings take the theme's deep tone. */
+  --link: var(--sidebar-active-fg);
+  --link-hover: color-mix(in srgb, var(--sidebar-active-fg) 72%, #000);
+}
 [data-project-theme='fresh-green'] {
   --global-header-bg: #edf4f0;
   --sidebar-bg: #4caf93;
   --sidebar-active-fg: #00836b;
   --brand-primary: #4caf93;
   --brand-primary-hover: #3d9a7f;
+  --selected-bg: #2c9a7a;
 }
 [data-project-theme='classic'] {
   --global-header-bg: #edf4f0;
@@ -65,6 +79,9 @@
   --sidebar-active-fg: #393939;
   --brand-primary: #4caf93;
   --brand-primary-hover: #3d9a7f;
+  --selected-bg: #393939;
+  --link: #00836b;
+  --link-hover: #005f4e;
 }
 [data-project-theme='rose'] {
   --sidebar-bg: #c97279;
@@ -558,6 +575,228 @@ textarea:focus-visible {
   font-size: 12px;
 }
 
+/* The project and recent-item menus. */
+.dropdown-menu.dropdown-box {
+  width: 569px;
+  max-height: none;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  box-shadow: 0 2px 10px rgba(4, 0, 0, 0.35);
+}
+.dropdown-menu.dropdown-box.dropdown-box-wide {
+  width: 750px;
+}
+.dropdown-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 38px;
+  padding: 0 20px;
+  background: var(--sidebar-bg);
+  border-radius: 4px 4px 0 0;
+  color: #fff;
+}
+.dropdown-box-title {
+  font-size: 14px;
+  font-weight: 700;
+}
+.dropdown-box-header-nav {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  font-size: 13px;
+  font-weight: 700;
+}
+.dropdown-box-header-nav-label {
+  margin-right: -12px;
+  font-size: 11px;
+  font-weight: 400;
+}
+.dropdown-box-header-nav a,
+.dropdown-box-header-nav a:hover {
+  color: #fff;
+}
+.dropdown-box-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 8px 0;
+  margin-left: -12px;
+}
+.dropdown-box-tab {
+  height: 30px;
+  padding: 5px 15px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 20px;
+  cursor: pointer;
+}
+.dropdown-box-tab.active {
+  background: color-mix(in srgb, var(--sidebar-bg) 18%, #fff);
+  color: var(--sidebar-active-fg);
+}
+.dropdown-box-search {
+  position: relative;
+  height: 33px;
+  border-bottom: 1px solid #bdbdbd;
+}
+.dropdown-box-search:focus-within {
+  border-bottom-color: var(--sidebar-bg);
+}
+.dropdown-box-search .lucide-icon {
+  position: absolute;
+  left: 10px;
+  top: 8px;
+  color: #767676;
+  pointer-events: none;
+}
+.dropdown-box-search input {
+  width: 100%;
+  height: 32px;
+  padding: 0 32px 0 34px;
+  border: 0;
+  background: transparent;
+  font-size: 14px;
+  outline: none;
+}
+.dropdown-box-search input:focus-visible {
+  outline: none;
+}
+.dropdown-box-search-reset {
+  position: absolute;
+  right: 6px;
+  top: 5px;
+  display: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #555;
+  cursor: pointer;
+}
+.dropdown-box-search-reset .lucide-icon {
+  position: static;
+  color: inherit;
+}
+.dropdown-box-search.has-query .dropdown-box-search-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.dropdown-box-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dropdown-box-item {
+  position: relative;
+  border-bottom: 1px solid #bdbdbd;
+}
+.dropdown-box-item:hover {
+  background: #f5f8f6;
+}
+.dropdown-box-link,
+.dropdown-box-link:hover {
+  display: block;
+  color: var(--text);
+  text-decoration: none;
+}
+.dropdown-box-link {
+  padding: 11px 40px 5px 60px;
+  line-height: 20px;
+}
+.dropdown-box-link .proj-icon {
+  position: absolute;
+  left: 20px;
+  top: 8px;
+  width: 30px;
+  height: 30px;
+  border-radius: 4px;
+  font-size: 11px;
+}
+.dropdown-box-name {
+  font-size: 14px;
+  font-weight: 600;
+}
+.dropdown-box-key {
+  padding-left: 6px;
+  font-size: 10px;
+}
+.dropdown-box-menu {
+  display: flex;
+  margin: 0 20px 5px 60px;
+  white-space: nowrap;
+}
+.dropdown-box-menu a {
+  position: relative;
+  padding: 6px 9px 7px;
+  color: #767676;
+  font-size: 13px;
+  line-height: 13px;
+}
+.dropdown-box-menu a:first-child {
+  padding-left: 0;
+}
+.dropdown-box-menu a:last-child {
+  padding-right: 0;
+}
+.dropdown-box-menu a + a::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 6.5px;
+  width: 1px;
+  height: 13px;
+  background: #bdbdbd;
+}
+.dropdown-box-menu a:hover {
+  color: var(--link);
+}
+.dropdown-box-settings {
+  position: absolute;
+  right: 8px;
+  top: 4px;
+  display: inline-flex;
+  padding: 3px;
+  color: #bbb;
+}
+.dropdown-box-settings:hover {
+  color: var(--link);
+}
+.dropdown-box-recent .dropdown-box-link {
+  padding: 11px 80px 13px 60px;
+  overflow-wrap: break-word;
+}
+.dropdown-box-pager {
+  display: flex;
+  gap: 8px;
+  margin-top: -1px;
+  padding: 10px 20px;
+  border-top: 1px solid #bdbdbd;
+}
+.dropdown-box-pager button {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  font-size: 13px;
+  line-height: 20px;
+  cursor: pointer;
+}
+.dropdown-box-pager button:disabled {
+  color: #bbb;
+  cursor: default;
+}
+
 /* ==========================================================================
    Workspace Body & Project Sidebar
    ========================================================================== */
@@ -999,7 +1238,7 @@ textarea:focus-visible {
   border-left: 1px solid #cccccc;
 }
 .segmented-toggle button.active {
-  background: #393939;
+  background: var(--selected-bg);
   color: #fff;
 }
 
@@ -1054,7 +1293,7 @@ textarea:focus-visible {
   color: var(--text-heading);
 }
 .bl-section-title:hover {
-  color: #00836b;
+  color: var(--link);
 }
 
 /* ==========================================================================
@@ -1242,6 +1481,21 @@ textarea:focus-visible {
   border-color: #4caf93;
   box-shadow: 0 0 0 2px rgba(76, 175, 147, 0.16);
 }
+/* The native arrow sits against the right border; a solid triangle is drawn 11px inside it instead. */
+select.form-control {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='7'%3E%3Cpath d='M0 0h12L6 7z' fill='%23707070'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 11px center;
+  background-size: 12px 7px;
+  text-overflow: ellipsis;
+}
+select.form-control:disabled {
+  background-color: #f6f6f6;
+  opacity: 0.7;
+}
 textarea.form-control {
   height: auto;
   min-height: 110px;
@@ -1280,7 +1534,7 @@ textarea.form-control {
   background: rgba(0, 0, 0, 0.07);
 }
 .bl-chip.active {
-  background: #393939;
+  background: var(--selected-bg);
   color: #ffffff;
   font-weight: 600;
 }
@@ -1473,7 +1727,7 @@ textarea.form-control {
 }
 .activity-target .issue-key-link {
   font-weight: 700;
-  color: #00836b;
+  color: var(--link);
   margin-right: 6px;
 }
 .activity-target .issue-summary-link {
@@ -1481,7 +1735,7 @@ textarea.form-control {
   color: #222;
 }
 .activity-target .issue-summary-link:hover {
-  color: #00836b;
+  color: var(--link);
 }
 .activity-snippet {
   font-size: 12px;
@@ -1682,8 +1936,8 @@ textarea.form-control {
   background: #f2f2f2;
 }
 .page-dot-btn.active {
-  background: #393939;
-  border-color: #393939;
+  background: var(--selected-bg);
+  border-color: var(--selected-bg);
   color: #fff;
 }
 
@@ -1702,7 +1956,7 @@ textarea.form-control {
   font-size: 12px;
   font-weight: 400;
   line-height: 17px;
-  color: #00836b;
+  color: var(--link);
   background: #ffffff;
   border-bottom: 1px solid #dcdcdc;
   white-space: nowrap;
@@ -1716,7 +1970,7 @@ textarea.form-control {
   padding: 10px 8px 9px;
   background: none;
   border: none;
-  color: #00836b;
+  color: var(--link);
   font-size: 12px;
   font-weight: 400;
   line-height: 17px;
@@ -1727,8 +1981,8 @@ textarea.form-control {
   text-align: left;
 }
 .data-table th > button:hover {
-  background: #f4faf7;
-  color: #005f4e;
+  background: color-mix(in srgb, var(--link) 6%, #fff);
+  color: var(--link-hover);
 }
 .data-table th[aria-sort='ascending'] > button::after {
   content: '▲';
@@ -2370,7 +2624,7 @@ textarea.form-control {
   display: block;
   padding: 6px 12px;
   border-radius: 3px;
-  color: #00836b;
+  color: var(--link);
   font-size: 13px;
   text-decoration: none;
 }
@@ -2380,7 +2634,7 @@ textarea.form-control {
 }
 .wiki-page-item.active {
   background: #e8e8e8;
-  color: #00836b;
+  color: var(--link);
   font-weight: 700;
 }
 
@@ -2445,7 +2699,7 @@ textarea.form-control {
   margin-bottom: 1px;
 }
 .settings-nav-item:hover {
-  color: #00836b;
+  color: var(--link);
 }
 .settings-nav-item.active {
   background: #ffffff;
@@ -2599,7 +2853,7 @@ textarea.form-control {
 }
 .md-mention {
   background: #e8f5ef;
-  color: #00836b;
+  color: var(--link);
   padding: 1px 5px;
   border-radius: 3px;
   font-weight: 600;
@@ -2863,7 +3117,7 @@ dialog.tasklog-dialog::backdrop {
 }
 .tab-btn.active,
 .tab-btn[aria-selected='true'] {
-  color: #00836b;
+  color: var(--link);
   border-bottom-color: #4caf93;
 }
 
@@ -3050,7 +3304,7 @@ dialog.tasklog-dialog::backdrop {
 }
 .mention {
   background: #e8f5ef;
-  color: #00836b;
+  color: var(--link);
   padding: 1px 5px;
   border-radius: 3px;
   font-weight: 600;
@@ -3095,7 +3349,7 @@ dialog.tasklog-dialog::backdrop {
 .mention-option:hover,
 .mention-option.active {
   background: #edf4f0;
-  color: #00836b;
+  color: var(--link);
 }
 
 /* Notify Users Multi-Select Chips */
@@ -3192,4 +3446,42 @@ dialog.lightbox-dialog::backdrop {
   max-height: 78vh;
   border-radius: 4px;
   display: block;
+}
+
+/* Pending signups: the count next to 組織管理 and its ユーザー section, and the admin's dashboard banner. */
+.nav-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 4px;
+  border-radius: 9px;
+  background: var(--danger);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+}
+.approval-banner {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid #f0c36d;
+  border-radius: 4px;
+  background: #fff8e5;
+  font-size: 13px;
+}
+.approval-banner a {
+  margin-left: 8px;
+  font-weight: 700;
+}
+.auth-notice {
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: #edf4f0;
+  color: #1f5f4e;
+  font-size: 13px;
+  line-height: 1.6;
 }

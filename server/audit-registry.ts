@@ -1,0 +1,366 @@
+import type { CloudContext } from 'void';
+import { recordAuditLog } from './audit.ts';
+import type { AuditCategory } from './audit.ts';
+import { parseBody } from './http.ts';
+import type { RequestBody } from './types.ts';
+
+/** What an entry builds its target from. */
+export interface AuditSource {
+  /** Route parameters, decoded. */
+  params: Partial<Record<string, string>>;
+  /** The JSON request body when the entry sets `readsBody`; empty otherwise. */
+  body: RequestBody;
+  /** The JSON response body, untyped like every API payload; empty for any other response. */
+  result: any;
+}
+
+export interface AuditEntry {
+  category: AuditCategory;
+  action: string | ((source: AuditSource) => string);
+  /** A readable name for what changed, such as `TASK-12` or `TASK / メンバー #3`, never a URL. */
+  target: (source: AuditSource) => string;
+  /** The handler consumes the request body, so the middleware keeps a copy only for the entries that set this. */
+  readsBody?: true;
+}
+
+function text(value: unknown): string {
+  return typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+}
+
+/** `label #id`, or the bare label when the id is unknown. */
+function numbered(label: string, id: unknown): string {
+  return text(id) ? `${label} #${text(id)}` : label;
+}
+
+/** `label name` when the name is known, otherwise `label #id`. */
+function named(label: string, name: unknown, id: unknown): string {
+  return text(name) ? `${label} ${text(name)}` : numbered(label, id);
+}
+
+function projectOf(s: AuditSource): string {
+  return text(s.result?.project?.project_key) || (s.params.key ?? '').toUpperCase();
+}
+
+function inProject(s: AuditSource, item: string): string {
+  return `${projectOf(s)} / ${item}`;
+}
+
+function issueOf(s: AuditSource): string {
+  return text(s.result?.issue?.issue_key) || (s.params.key ?? '').toUpperCase();
+}
+
+function wikiOf(s: AuditSource): string {
+  const ref = s.params.wiki ?? '';
+  return named('Wiki', s.result?.wiki?.name ?? (/^\d+$/.test(ref) ? '' : ref), ref);
+}
+
+function importedProjects(s: AuditSource): string {
+  const results: unknown[] = Array.isArray(s.result?.projects) ? s.result.projects : [s.result];
+  return results.map((r: any) => text(r?.project?.project_key)).join(', ');
+}
+
+/** A project setting list (categories, statuses, ...) gains an item; `field` names the item in the response. */
+function settingAdded(action: string, label: string, field: string): AuditEntry {
+  return { category: 'project', action, target: (s) => inProject(s, named(label, s.result?.[field]?.name, s.result?.[field]?.id)) };
+}
+
+function settingRemoved(action: string, label: string): AuditEntry {
+  return { category: 'project', action, target: (s) => inProject(s, numbered(label, s.params.id)) };
+}
+
+const projectUpdated: AuditEntry = { category: 'project', action: 'プロジェクト設定を更新', target: projectOf };
+const projectDeleted: AuditEntry = { category: 'project', action: 'プロジェクトを削除', target: projectOf };
+
+/**
+ * The audit log entry of every state-changing API route that does not record its own, keyed by `METHOD pattern`
+ * with the pattern Void derives from the route file: `routes/api/issues/[key]/index.ts` is `/api/issues/:key`,
+ * `[...wiki]` is `:wiki{.+}` and `[...]` is `*`. `middleware/01.api.ts` records one row when such a route
+ * answers 2xx. tests/unit/audit.test.ts fails for any POST, PUT, PATCH or DELETE handler that is neither
+ * listed here nor exempt below.
+ */
+export const AUDIT_ROUTES: Readonly<Partial<Record<string, AuditEntry>>> = {
+  'POST /api/projects': { category: 'project', action: 'プロジェクトを作成', target: projectOf },
+  'PATCH /api/projects/:key': projectUpdated,
+  'DELETE /api/projects/:key': projectDeleted,
+  // The catch-all forwards `/api/projects/:key/` (trailing slash) to the project handlers and answers 404 otherwise.
+  'PATCH /api/projects/:key/*': projectUpdated,
+  'DELETE /api/projects/:key/*': projectDeleted,
+  'POST /api/projects/:key/members': {
+    category: 'project',
+    action: (s) => (s.body.team_id === undefined ? 'プロジェクトメンバーを追加' : 'チームのメンバーをプロジェクトに追加'),
+    target: (s) =>
+      inProject(s, s.body.team_id === undefined ? numbered('メンバー', s.body.user_id) : named('チーム', s.result?.team, s.body.team_id)),
+    readsBody: true,
+  },
+  'DELETE /api/projects/:key/members/:id': {
+    category: 'project',
+    action: 'プロジェクトメンバーを削除',
+    target: (s) => inProject(s, numbered('メンバー', s.params.id)),
+  },
+  'POST /api/projects/:key/categories': settingAdded('カテゴリーを追加', 'カテゴリー', 'category'),
+  'DELETE /api/projects/:key/categories/:id': settingRemoved('カテゴリーを削除', 'カテゴリー'),
+  'POST /api/projects/:key/custom-fields': settingAdded('カスタム属性を追加', 'カスタム属性', 'customField'),
+  'DELETE /api/projects/:key/custom-fields/:id': settingRemoved('カスタム属性を削除', 'カスタム属性'),
+  'POST /api/projects/:key/issue-types': settingAdded('種別を追加', '種別', 'issueType'),
+  'DELETE /api/projects/:key/issue-types/:id': settingRemoved('種別を削除', '種別'),
+  'POST /api/projects/:key/statuses': settingAdded('状態を追加', '状態', 'status'),
+  'DELETE /api/projects/:key/statuses/:id': settingRemoved('状態を削除', '状態'),
+  'POST /api/projects/:key/milestones': settingAdded('マイルストーンを追加', 'マイルストーン', 'milestone'),
+  'DELETE /api/projects/:key/milestones/:id': settingRemoved('マイルストーンを削除', 'マイルストーン'),
+  'POST /api/projects/:key/templates': settingAdded('課題テンプレートを追加', 'テンプレート', 'template'),
+  'DELETE /api/projects/:key/templates/:id': settingRemoved('課題テンプレートを削除', 'テンプレート'),
+
+  'POST /api/projects/:key/issues': { category: 'issue', action: '課題を追加', target: issueOf },
+  'PATCH /api/issues/:key': { category: 'issue', action: '課題を更新', target: issueOf },
+  'DELETE /api/issues/:key': { category: 'issue', action: '課題を削除', target: issueOf },
+  'POST /api/issues/:key/comments': {
+    category: 'issue',
+    action: 'コメントを追加',
+    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.result?.commentId)}`,
+  },
+  'PATCH /api/issues/:key/comments/:id': {
+    category: 'issue',
+    action: 'コメントを編集',
+    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`,
+  },
+  'DELETE /api/issues/:key/comments/:id': {
+    category: 'issue',
+    action: 'コメントを削除',
+    target: (s) => `${issueOf(s)} / ${numbered('コメント', s.params.id)}`,
+  },
+  'POST /api/issues/:key/relations': {
+    category: 'issue',
+    action: '関連課題を追加',
+    target: (s) => `${issueOf(s)} / 関連 ${text(s.result?.related?.issue_key)}`,
+  },
+  'DELETE /api/issues/:key/relations/:id': {
+    category: 'issue',
+    action: '関連課題を削除',
+    target: (s) => `${issueOf(s)} / ${numbered('関連', s.params.id)}`,
+  },
+  'POST /api/projects/:key/issues/batch': {
+    category: 'issue',
+    action: '課題を一括登録',
+    target: (s) => inProject(s, `${text(s.result?.created)}件`),
+  },
+  'POST /api/projects/:key/issues/bulk': {
+    category: 'issue',
+    action: (s) => (s.result?.deleted === undefined ? '課題を一括更新' : '課題を一括削除'),
+    target: (s) => inProject(s, `${text(s.result?.deleted ?? s.result?.updated)}件`),
+  },
+
+  'POST /api/projects/:key/wikis': { category: 'wiki', action: 'Wikiページを作成', target: (s) => inProject(s, wikiOf(s)) },
+  'PATCH /api/projects/:key/wikis/:wiki{.+}': { category: 'wiki', action: 'Wikiページを更新', target: (s) => inProject(s, wikiOf(s)) },
+  'DELETE /api/projects/:key/wikis/:wiki{.+}': { category: 'wiki', action: 'Wikiページを削除', target: (s) => inProject(s, wikiOf(s)) },
+  'POST /api/projects/:key/documents': {
+    category: 'wiki',
+    action: 'ドキュメントを作成',
+    target: (s) => inProject(s, named('ドキュメント', s.result?.document?.title, s.result?.document?.id)),
+  },
+  'PATCH /api/projects/:key/documents/:id': {
+    category: 'wiki',
+    action: 'ドキュメントを更新',
+    target: (s) => inProject(s, named('ドキュメント', s.result?.document?.title, s.params.id)),
+  },
+  'DELETE /api/projects/:key/documents/:id': {
+    category: 'wiki',
+    action: 'ドキュメントを削除',
+    target: (s) => inProject(s, numbered('ドキュメント', s.params.id)),
+  },
+
+  'POST /api/projects/:key/files/folder': {
+    category: 'file',
+    action: 'フォルダーを作成',
+    target: (s) => {
+      const parent = text(s.result?.folder?.folder_path);
+      return inProject(s, `フォルダー ${parent === '/' ? '' : parent}/${text(s.result?.folder?.filename)}`);
+    },
+  },
+  'POST /api/projects/:key/files/upload': {
+    category: 'file',
+    action: 'ファイルをアップロード',
+    target: (s) => inProject(s, named('ファイル', s.result?.attachment?.filename, s.result?.attachment?.id)),
+  },
+  'PATCH /api/attachments/:id': {
+    category: 'file',
+    action: 'ファイルを更新',
+    target: (s) => named('ファイル', s.result?.attachment?.filename, s.params.id),
+  },
+  'DELETE /api/attachments/:id': { category: 'file', action: 'ファイルを削除', target: (s) => numbered('ファイル', s.params.id) },
+
+  'POST /api/projects/:key/git/repos': {
+    category: 'git',
+    action: 'Gitリポジトリを連携',
+    target: (s) => inProject(s, `${text(s.result?.repo?.owner)}/${text(s.result?.repo?.repo)}`),
+  },
+  'PATCH /api/projects/:key/git/repos/:id': {
+    category: 'git',
+    action: 'Gitリポジトリの設定を更新',
+    target: (s) => {
+      const owner = text(s.result?.repo?.owner);
+      const repo = text(s.result?.repo?.repo);
+      return inProject(s, owner && repo ? `${owner}/${repo}` : numbered('リポジトリ', s.params.id));
+    },
+  },
+  'DELETE /api/projects/:key/git/repos/:id': {
+    category: 'git',
+    action: 'Gitリポジトリの連携を解除',
+    target: (s) => inProject(s, numbered('リポジトリ', s.params.id)),
+  },
+
+  'POST /api/projects/:key/webhooks': {
+    category: 'webhook',
+    action: 'Webhookを追加',
+    target: (s) => inProject(s, named('Webhook', s.result?.webhook?.name, s.result?.webhook?.id)),
+  },
+  'PATCH /api/projects/:key/webhooks/:id': {
+    category: 'webhook',
+    action: 'Webhookを更新',
+    target: (s) => inProject(s, numbered('Webhook', s.params.id)),
+  },
+  'DELETE /api/projects/:key/webhooks/:id': {
+    category: 'webhook',
+    action: 'Webhookを削除',
+    target: (s) => inProject(s, numbered('Webhook', s.params.id)),
+  },
+
+  'POST /api/projects/:key/import/csv': {
+    category: 'import',
+    action: 'CSVから課題をインポート',
+    target: (s) => inProject(s, `${text(s.result?.imported)}件`),
+  },
+  'POST /api/migration/backlog-api/import': { category: 'import', action: 'Backlogからプロジェクトを移行', target: importedProjects },
+  'POST /api/migration/json/import': { category: 'import', action: 'JSONからプロジェクトをインポート', target: importedProjects },
+
+  'POST /api/teams': { category: 'team', action: 'チームを作成', target: (s) => text(s.result?.team?.name) },
+  'DELETE /api/teams/:id': { category: 'team', action: 'チームを削除', target: (s) => numbered('チーム', s.params.id) },
+  'POST /api/teams/:id/members': {
+    category: 'team',
+    action: 'チームメンバーを追加',
+    target: (s) => `${numbered('チーム', s.params.id)} / ${numbered('メンバー', s.body.user_id)}`,
+    readsBody: true,
+  },
+  'DELETE /api/teams/:id/members/:userId': {
+    category: 'team',
+    action: 'チームメンバーを削除',
+    target: (s) => `${numbered('チーム', s.params.id)} / ${numbered('メンバー', s.params.userId)}`,
+  },
+
+  'POST /api/users': { category: 'user', action: 'ユーザーを追加', target: (s) => text(s.result?.user?.email) },
+  'POST /api/ai/review': {
+    category: 'ai',
+    action: 'AI文章レビューを実行',
+    target: (s) => (s.body.target === 'issue' ? '課題の詳細' : 'コメント'),
+    readsBody: true,
+  },
+};
+
+const RECORDS_ITS_OWN = 'the handler records its own audit log row';
+const NOT_FOUND_ONLY = 'only ever answers 404';
+
+/** State-changing routes the middleware does not log, each with the reason. */
+export const AUDIT_EXEMPT_ROUTES: Readonly<Record<string, string>> = {
+  'PATCH /api/org': RECORDS_ITS_OWN,
+  'PATCH /api/space': RECORDS_ITS_OWN,
+  'POST /api/org/scim-token': RECORDS_ITS_OWN,
+  'POST /api/ai/chat': RECORDS_ITS_OWN,
+  'POST /api/ai/summarize-issue': RECORDS_ITS_OWN,
+  'POST /api/stars': 'personal bookkeeping: starring',
+  'POST /api/projects/:key/pin': "personal bookkeeping: pins a project in the user's own list",
+  'POST /api/issues/:key/watch': 'personal bookkeeping: watch toggle',
+  'POST /api/notifications/:id/read': 'personal bookkeeping: marks a notification read',
+  'POST /api/notifications/read-all': 'personal bookkeeping: marks notifications read',
+  'POST /api/filters': 'personal bookkeeping: a saved search only its owner sees',
+  'DELETE /api/filters/:id': 'personal bookkeeping: a saved search only its owner sees',
+  'POST /api/ai/prompts': 'personal bookkeeping: a saved prompt only its owner sees',
+  'DELETE /api/ai/prompts/:id': 'personal bookkeeping: a saved prompt only its owner sees',
+  'POST /api/migration/backlog-api/test': 'connection test: reads from Backlog and changes nothing',
+  'POST /api/projects/:key/webhooks/:id/test': 'connection test: sends a sample delivery',
+  'POST /api/org/email-test': 'connection test: sends a test mail',
+  'POST /api/mcp': 'in-process MCP router; each mutating tool invokes the underlying route handler which records its own audit log',
+  'DELETE /api/mcp': 'only answers 405 Method Not Allowed',
+  'POST /api/webhooks/github':
+    "inbound GitHub delivery, signed with the webhook secret rather than made by a Tasklog user; the comments and status changes it makes are kept in each issue's GitHub events",
+  'POST /api/projects/:key/*': NOT_FOUND_ONLY,
+  'PUT /api/projects/:key/*': NOT_FOUND_ONLY,
+  'PUT /api/projects/:key/wikis': NOT_FOUND_ONLY,
+  'PATCH /api/projects/:key/wikis': NOT_FOUND_ONLY,
+  'DELETE /api/projects/:key/wikis': NOT_FOUND_ONLY,
+  'POST /api/projects/:key/wikis/:wiki{.+}': NOT_FOUND_ONLY,
+  'PUT /api/projects/:key/wikis/:wiki{.+}': NOT_FOUND_ONLY,
+};
+
+/** Route patterns exempt with every method, together with every pattern below them. */
+export const AUDIT_EXEMPT_TREES: Readonly<Record<string, string>> = {
+  '/api/auth': 'sign-in, sign-out, registration, invitation and SSO handlers record their own rows',
+  '/api/users/me': "the signed-in user's own profile, password, MFA and API key handlers record their own rows",
+  '/api/org/users': RECORDS_ITS_OWN,
+  '/api/scim': RECORDS_ITS_OWN,
+  '/api/health': 'health check',
+  '/api/:path{.+}': 'answers 404 for every unknown API path',
+};
+
+/** Why `METHOD pattern` stays out of the audit log, or null when it is not exempt. */
+export function auditExemption(method: string, pattern: string): string | null {
+  const exact = AUDIT_EXEMPT_ROUTES[`${method} ${pattern}`] as string | undefined;
+  if (exact !== undefined) return exact;
+  for (const [tree, reason] of Object.entries(AUDIT_EXEMPT_TREES)) {
+    if (pattern === tree || pattern.startsWith(`${tree}/`)) return reason;
+  }
+  return null;
+}
+
+const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+// The entries that read the body take small JSON; a larger body is an upload or an import, which no such entry handles.
+const BODY_COPY_LIMIT = 64 * 1024;
+
+/**
+ * Before the handler runs: a copy of the JSON body, when the route about to answer has an entry that reads it.
+ * Hono matches every route for the URL up front, and the first one registered for the method answers.
+ */
+export function captureAuditBody(c: CloudContext): Promise<RequestBody> | null {
+  const request = c.req.raw;
+  if (!MUTATING_METHODS.has(request.method)) return null;
+  const route = c.req.matchedRoutes.find((r) => r.method === request.method);
+  if (!route || !AUDIT_ROUTES[`${request.method} ${route.path}`]?.readsBody) return null;
+  if (Number(request.headers.get('Content-Length')) > BODY_COPY_LIMIT) return null;
+  return parseBody(request.clone()).catch((err: unknown) => {
+    console.error('Failed to read the request body for the audit log:', err);
+    return {};
+  });
+}
+
+async function jsonResult(response: Response): Promise<unknown> {
+  if (!(response.headers.get('Content-Type') ?? '').includes('application/json')) return {};
+  try {
+    return await response.clone().json();
+  } catch (err) {
+    console.error('Failed to read the response body for the audit log:', err);
+    return {};
+  }
+}
+
+/** After the handler: one audit log row when a route with an entry answered 2xx. */
+export async function recordApiAudit(c: CloudContext, body: Promise<RequestBody> | null): Promise<void> {
+  const request = c.req.raw;
+  const { status } = c.res;
+  if (!MUTATING_METHODS.has(request.method) || c.error || status < 200 || status > 299) return;
+  const pattern = c.req.routePath;
+  const entry = AUDIT_ROUTES[`${request.method} ${pattern}`];
+  if (!entry) {
+    if (auditExemption(request.method, pattern) === null) console.error(`Audit registry has no entry for ${request.method} ${pattern}`);
+    return;
+  }
+  try {
+    const source: AuditSource = { params: c.req.param(), body: (await body) ?? {}, result: await jsonResult(c.res) };
+    await recordAuditLog(c.env.DB, {
+      user: c.get('currentUser'),
+      category: entry.category,
+      action: typeof entry.action === 'string' ? entry.action : entry.action(source),
+      target: entry.target(source),
+      request,
+    });
+  } catch (err) {
+    console.error(`Failed to audit ${request.method} ${pattern}:`, err);
+  }
+}

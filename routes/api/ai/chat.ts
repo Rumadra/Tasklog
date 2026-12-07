@@ -5,7 +5,8 @@ import { requireAuth } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { getProjectByKeyOrId } from '#server/db.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import type { IssueRow, OrgSettingsRow, ProjectRow } from '#server/types.ts';
+import { projectRole, visibleProjects } from '#server/projects.ts';
+import type { IssueRow, OrgSettingsRow, ProjectRow, WikiRow } from '#server/types.ts';
 
 type ChatContextIssue = Pick<IssueRow, 'issue_key' | 'summary' | 'due_date' | 'start_date' | 'priority_id'> & {
   project_key: string;
@@ -15,6 +16,11 @@ type ChatContextIssue = Pick<IssueRow, 'issue_key' | 'summary' | 'due_date' | 's
   assignee_name: string | null;
 };
 
+const MAX_ISSUES = 60;
+const MAX_WIKIS = 10;
+/** Earlier turns of the conversation sent back to the model, newest last. */
+const MAX_HISTORY = 6;
+
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const { denied, user } = requireAuth(c.get('currentUser'));
@@ -23,14 +29,23 @@ export const POST = defineHandler(async (c) => {
   const message = String(body.message || '').trim();
   const projectKey = body.projectKey || '';
   if (!message) return error('質問内容を入力してください', 400);
+  const history = (Array.isArray(body.history) ? body.history : [])
+    .filter((m: { role?: unknown; content?: unknown }) => (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+    .slice(-MAX_HISTORY)
+    .map((m: { role: string; content: string }) => `${m.role === 'user' ? 'ユーザー' : 'AI'}: ${m.content.slice(0, 1000)}`);
 
   const org = await env.DB.prepare('SELECT * FROM org_settings WHERE id = 1').first<OrgSettingsRow>();
   let project: ProjectRow | null = null;
-  if (projectKey) project = await getProjectByKeyOrId(env.DB, projectKey);
+  if (projectKey) {
+    project = await getProjectByKeyOrId(env.DB, projectKey);
+    if (!project || !(await projectRole(env.DB, user, project.id))) return error('プロジェクトが見つかりません', 404);
+  }
 
-  const whereProj = project ? 'WHERE i.project_id = ?' : '';
-  const bindParams: number[] = project ? [project.id] : [];
-  const { results: issues } = await env.DB.prepare(
+  const visible = visibleProjects(user, 'i.project_id');
+  const whereProj = project ? 'WHERE i.project_id = ?' : `WHERE ${visible.sql}`;
+  const bindParams: number[] = project ? [project.id] : visible.params;
+  // Open issues first via indexed `i.updated_at DESC` scan, then closed only if fewer than MAX_ISSUES open exist.
+  const openRes = await env.DB.prepare(
     `SELECT i.issue_key, i.summary, i.due_date, i.start_date, i.priority_id,
               p.project_key, p.name as project_name,
               st.name as status_name, st.is_closed,
@@ -39,27 +54,76 @@ export const POST = defineHandler(async (c) => {
        JOIN projects p ON p.id = i.project_id
        LEFT JOIN statuses st ON st.id = i.status_id
        LEFT JOIN users u ON u.id = i.assignee_id
-       ${whereProj}
-       ORDER BY i.updated_at DESC LIMIT 60`
+       ${whereProj} AND COALESCE(st.is_closed, 0) = 0
+       ORDER BY i.updated_at DESC LIMIT ${MAX_ISSUES}`
   )
     .bind(...bindParams)
     .all<ChatContextIssue>();
+  const issues = [...openRes.results];
+  if (issues.length < MAX_ISSUES) {
+    const rem = MAX_ISSUES - issues.length;
+    const closedRes = await env.DB.prepare(
+      `SELECT i.issue_key, i.summary, i.due_date, i.start_date, i.priority_id,
+                p.project_key, p.name as project_name,
+                st.name as status_name, st.is_closed,
+                u.name as assignee_name
+         FROM issues i
+         JOIN projects p ON p.id = i.project_id
+         JOIN statuses st ON st.id = i.status_id
+         LEFT JOIN users u ON u.id = i.assignee_id
+         ${whereProj} AND st.is_closed = 1
+         ORDER BY i.updated_at DESC LIMIT ?`
+    )
+      .bind(...bindParams, rem)
+      .all<ChatContextIssue>();
+    issues.push(...closedRes.results);
+  }
+  const visibleWikis = visibleProjects(user, 'w.project_id');
+  const { results: wikis } = await env.DB.prepare(
+    `SELECT w.name, substr(w.content, 1, 400) AS content, p.project_key FROM wikis w JOIN projects p ON p.id = w.project_id
+       WHERE ${project ? 'w.project_id = ?' : visibleWikis.sql} AND p.wiki_enabled = 1
+       ORDER BY w.updated_at DESC LIMIT ${MAX_WIKIS}`
+  )
+    .bind(...(project ? [project.id] : visibleWikis.params))
+    .all<Pick<WikiRow, 'name' | 'content'> & { project_key: string }>();
 
-  const list = issues;
-  const contextSummary = list
-    .slice(0, 30)
-    .map((i) => `${i.issue_key} [${i.status_name}] ${i.summary} (担当:${i.assignee_name || '未設定'}, 期限:${i.due_date || '-'})`)
+  const issueLines = issues
+    .map(
+      (i) =>
+        `${i.issue_key} [${i.status_name}${i.is_closed ? '・完了' : ''}] ${i.summary} (担当:${i.assignee_name || '未設定'}, 開始:${i.start_date || '-'}, 期限:${i.due_date || '-'})`
+    )
     .join('\n');
+  const wikiLines = wikis.map((w) => `## ${w.project_key} / ${w.name}\n${w.content}`).join('\n\n');
+  const today = new Date().toISOString().slice(0, 10);
+
+  const visibleProjectsQuery = visibleProjects(user, 'p.id');
+  const allowedProjectKeys = project
+    ? [project.project_key]
+    : (
+        await env.DB.prepare(`SELECT p.project_key FROM projects p WHERE ${visibleProjectsQuery.sql}`)
+          .bind(...visibleProjectsQuery.params)
+          .all<{ project_key: string }>()
+      ).results.map((r) => r.project_key);
 
   const llm = await callCloudflareOrExternalLLM(
     env,
     org,
     'あなたはプロジェクト管理AIアシスタントです。提供されたプロジェクト課題データに基づき、簡潔かつ実践的な日本語で回答してください。',
-    `対象: ${project ? project.name : '全プロジェクト'}\n\n課題データ:\n${contextSummary}\n\nユーザーからの質問:\n${message}`
+    [
+      `今日の日付: ${today}`,
+      `対象: ${project ? project.name : '全プロジェクト'}`,
+      `課題データ（未完了を優先して最大${MAX_ISSUES}件）:\n${issueLines || '（なし）'}`,
+      `Wiki（更新の新しい順に最大${MAX_WIKIS}ページ、各ページの冒頭のみ）:\n${wikiLines || '（なし）'}`,
+      history.length > 0 ? `これまでの会話:\n${history.join('\n')}` : '',
+      `ユーザーからの質問:\n${message}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n'),
+    { query: message, allowedProjectKeys }
   );
   const failed = handleLlmFailure(llm);
   if (failed) return failed;
 
   await recordAuditLog(env.DB, { user, action: 'AIアシスタントに質問', category: 'ai', target: projectKey || 'space', request });
-  return json({ reply: llm!.text, provider: llm!.provider });
+  return json({ reply: llm!.text, provider: llm!.provider, context: { issues: issues.length, wikis: wikis.length } });
 });

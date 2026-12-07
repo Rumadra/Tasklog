@@ -1,9 +1,17 @@
 import { defineHandler } from 'void';
-import { verifyPassword, createSession, sessionCookieHeader } from '#server/auth.ts';
+import { recordAuditLog } from '#server/audit.ts';
+import { accountPolicy, createSession, passwordSignInBlocked, ssoRequiredError, verifyPassword } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
+import { issueMfaChallenge, MFA_PAUSED_MESSAGE, mfaState } from '#server/mfa.ts';
 import type { UserRow } from '#server/types.ts';
 
+/**
+ * The password step. A user with two-step verification on gets `{ mfa_required, mfa_token }` and no
+ * session; `POST /api/auth/mfa` with that token and a code signs them in. While the organization
+ * enforces SSO, only admins may sign in here; the password is checked first, so the refusal does not
+ * tell which accounts exist.
+ */
 export const POST = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
   const body = await parseBody(request);
@@ -15,10 +23,44 @@ export const POST = defineHandler(async (c) => {
 
   const row = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? OR LOWER(user_id) = ?').bind(login, login).first<UserRow>();
   if (!row || !(await verifyPassword(password, row.password_hash))) {
+    await recordAuditLog(env.DB, { user: row, action: 'ログイン失敗', category: 'auth', target: login, request });
     return error('メールアドレスまたはパスワードが正しくありません', 401);
   }
+  if (row.status === 'pending') {
+    return error('スペース管理者の承認待ちのため、まだログインできません。', 403, 'PENDING_APPROVAL');
+  }
+  if (row.status === 'suspended') {
+    return error('このアカウントは停止されています。スペース管理者に確認してください。', 403, 'ACCOUNT_SUSPENDED');
+  }
+  if (passwordSignInBlocked(await accountPolicy(env.DB), row.role)) {
+    await recordAuditLog(env.DB, {
+      user: row,
+      action: 'ログイン失敗',
+      category: 'auth',
+      target: login,
+      details: { reason: 'sso_required' },
+      request,
+    });
+    return ssoRequiredError();
+  }
 
-  const { token } = await createSession(env.DB, row.id);
+  if (mfaState(row) === 'on') {
+    const mfaToken = await issueMfaChallenge(env.DB, row.id);
+    if (!mfaToken) {
+      return error(MFA_PAUSED_MESSAGE, 429, 'MFA_LOCKED');
+    }
+    return json({ mfa_required: true, mfa_token: mfaToken });
+  }
+
+  const session = await createSession(env.DB, row.id);
+  await recordAuditLog(env.DB, {
+    user: row,
+    action: 'ログイン成功',
+    category: 'auth',
+    target: login,
+    details: { method: 'password' },
+    request,
+  });
   const safeUser = {
     id: row.id,
     user_id: row.user_id,
@@ -27,8 +69,7 @@ export const POST = defineHandler(async (c) => {
     role: row.role,
     avatar_color: row.avatar_color,
     avatar_url: row.avatar_url,
-    api_key: row.api_key,
     created_at: row.created_at,
   };
-  return json({ user: safeUser, token }, 200, { 'Set-Cookie': sessionCookieHeader(token) });
+  return json({ user: safeUser, token: session.token }, 200, { 'Set-Cookie': session.cookie });
 });

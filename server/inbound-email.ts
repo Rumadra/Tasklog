@@ -1,61 +1,91 @@
 import { recordActivity } from './db.ts';
 import { nowSql, extractIssueKeys } from './http.ts';
+import { projectRole } from './projects.ts';
 import { dispatchProjectWebhooks } from './webhooks.ts';
-import type { Env, IssueRow, IssueTypeRow, ProjectRow, StatusRow, UserRow } from './types.ts';
+import type { ParsedEmail } from 'void/email';
+import type { AuthUser, Env, IssueRow, IssueTypeRow, ProjectRow, StatusRow } from './types.ts';
 
-/** The fields read from an inbound message. `text` stands in for `raw` when the body is already decoded. */
+/** An inbound message with its subject and body already decoded by `parseEmail` from `void/email`. */
 export interface InboundEmail {
+  /** Envelope sender and recipient, as Cloudflare received them. */
   from: string;
   to: string;
-  headers?: Pick<Headers, 'get'>;
-  raw?: ReadableStream | null;
-  text?: string;
+  subject: string;
+  text: string;
 }
 
+/** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */
+export function inboundFromParsed(
+  envelope: { from: string; to: string },
+  parsed: Pick<ParsedEmail, 'subject' | 'text' | 'html'>
+): InboundEmail {
+  const text =
+    parsed.text ||
+    (parsed.html || '')
+      .replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, '\n')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/g, ' ')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  return { from: envelope.from, to: envelope.to, subject: parsed.subject || '', text };
+}
+
+/** What became of an inbound mail. A refused mail changed nothing. */
+export type InboundOutcome =
+  { accepted: 'issue' | 'comment'; issueKey: string } | { refused: 'unknown_project' | 'unknown_sender' | 'not_a_member' };
+
 /**
- * Inbound Email-to-Issue:
- * - Address `<PROJECT_KEY>@your-domain` creates a new issue in that project.
- * - If the subject contains an existing issue key (e.g. `[TASK-12]`), appends a comment to that issue.
+ * Inbound Email-to-Issue. A mail acts as the Tasklog user whose address sent it, with that user's access:
+ * - The address `<PROJECT_KEY>@your-domain` (or `issues+<PROJECT_KEY>@your-domain`) names the project.
+ * - The sender must be an active user who can open that project; anyone else is refused.
+ * - A subject carrying the key of an issue in that project (e.g. `[TASK-12]`) appends a comment to it,
+ *   any other subject creates a new issue.
+ *
+ * The sender is the envelope address, so this is only as strong as the sender authentication of the mail
+ * platform in front of it.
  */
 export async function handleInboundEmail(
   message: InboundEmail,
   env: Pick<Env, 'DB' | 'APP_URL'>,
   ctx: Pick<ExecutionContext, 'waitUntil'>
-): Promise<void> {
+): Promise<InboundOutcome> {
   const fromEmail = String(message.from || '')
     .trim()
     .toLowerCase();
   const toEmail = String(message.to || '').trim();
-  const rawSubject = String(message.headers?.get('subject') || '(件名なし)').trim();
-  const subject = rawSubject.replace(/=\?utf-8\?b\?([^?]+)\?=/gi, (_, b64) => {
-    try {
-      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
-      return new TextDecoder('utf-8').decode(bytes);
-    } catch {
-      return _;
-    }
-  });
-  const rawBody = message.raw ? await new Response(message.raw).text() : String(message.text || '');
-  // Strip MIME headers if raw RFC822 message was supplied
-  const splitIdx =
-    rawBody.indexOf('\r\n\r\n') >= 0 ? rawBody.indexOf('\r\n\r\n') + 4 : rawBody.indexOf('\n\n') >= 0 ? rawBody.indexOf('\n\n') + 2 : 0;
-  const bodyText = rawBody.slice(splitIdx).trim().slice(0, 10000);
+  const subject = message.subject.trim() || '(件名なし)';
+  const bodyText = message.text.trim().slice(0, 10000);
 
-  const sender = await env.DB.prepare('SELECT id, user_id, name FROM users WHERE LOWER(email) = ?')
+  const localPart = toEmail.split('@')[0] || '';
+  const candidateKey = (localPart.includes('+') ? localPart.split('+').pop()! : localPart).toUpperCase();
+  const project = await env.DB.prepare('SELECT * FROM projects WHERE project_key = UPPER(?)').bind(candidateKey).first<ProjectRow>();
+  if (!project) return { refused: 'unknown_project' };
+
+  const sender = await env.DB.prepare(
+    "SELECT id, user_id, email, name, role, avatar_color, avatar_url, created_at FROM users WHERE LOWER(email) = ? AND status = 'active'"
+  )
     .bind(fromEmail)
-    .first<Pick<UserRow, 'id' | 'user_id' | 'name'>>();
+    .first<AuthUser>();
+  if (!sender) return { refused: 'unknown_sender' };
+  if (!(await projectRole(env.DB, sender, project.id))) return { refused: 'not_a_member' };
   const now = nowSql();
 
-  // 1. Check if subject references an existing issue key -> append comment
-  const keys = extractIssueKeys(subject);
-  if (keys.length > 0) {
-    const existing = await env.DB.prepare('SELECT * FROM issues WHERE UPPER(issue_key) = UPPER(?)').bind(keys[0]).first<IssueRow>();
-    if (existing) {
+  const subjectKeys = extractIssueKeys(subject);
+  const existing =
+    subjectKeys.length === 0
+      ? null
+      : (
+          await env.DB.prepare('SELECT * FROM issues WHERE project_id = ? AND issue_key IN (SELECT UPPER(value) FROM json_each(?))')
+            .bind(project.id, JSON.stringify(subjectKeys))
+            .all<IssueRow>()
+        ).results.sort((a, b) => subjectKeys.indexOf(a.issue_key.toUpperCase()) - subjectKeys.indexOf(b.issue_key.toUpperCase()))[0] ?? null;
+  if (existing) {
       const content = `メール返信 (${fromEmail}):\n\n${bodyText}`;
       const cmRes = await env.DB.prepare(
         'INSERT INTO issue_comments (issue_id, content, change_log_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)'
       )
-        .bind(existing.id, content, '[]', sender?.id || null, now, now)
+        .bind(existing.id, content, '[]', sender.id, now, now)
         .run();
       await recordActivity(env.DB, {
         projectId: existing.project_id,
@@ -63,23 +93,16 @@ export async function handleInboundEmail(
         issueId: existing.id,
         commentId: cmRes.meta.last_row_id,
         content: { issue_key: existing.issue_key, summary: existing.summary, comment: content.slice(0, 140) },
-        userId: sender?.id || null,
+        userId: sender.id,
       });
       dispatchProjectWebhooks(env, ctx, {
         projectId: existing.project_id,
         event: 'issue.commented',
-        actor: sender || { name: fromEmail },
+        actor: sender,
         payload: { issue_key: existing.issue_key, summary: existing.summary, comment: content },
       });
-      return;
+      return { accepted: 'comment', issueKey: existing.issue_key };
     }
-  }
-
-  // 2. Match target project by local part of recipient address (`TASK@domain` or `issues+TASK@domain`)
-  const localPart = toEmail.split('@')[0] || '';
-  const candidateKey = (localPart.includes('+') ? localPart.split('+').pop()! : localPart).toUpperCase();
-  const project = await env.DB.prepare('SELECT * FROM projects WHERE UPPER(project_key) = ?').bind(candidateKey).first<ProjectRow>();
-  if (!project) return;
 
   const [defType, defSt] = await Promise.all([
     env.DB.prepare('SELECT id FROM issue_types WHERE project_id = ? ORDER BY display_order ASC LIMIT 1')
@@ -89,39 +112,30 @@ export async function handleInboundEmail(
       .bind(project.id)
       .first<Pick<StatusRow, 'id'>>(),
   ]);
-  const nextSeq = (project.issue_seq || 0) + 1;
-  await env.DB.prepare('UPDATE projects SET issue_seq = ?, updated_at = ? WHERE id = ?').bind(nextSeq, now, project.id).run();
+  const seqRow = await env.DB.prepare('UPDATE projects SET issue_seq = issue_seq + 1, updated_at = ? WHERE id = ? RETURNING issue_seq')
+    .bind(now, project.id)
+    .first<{ issue_seq: number }>();
+  const nextSeq = seqRow!.issue_seq;
   const issueKey = `${project.project_key}-${nextSeq}`;
   const desc = `送信元: ${fromEmail}\n\n${bodyText}`;
   const res = await env.DB.prepare(
     `INSERT INTO issues (project_id, key_id, issue_key, issue_type_id, summary, description, status_id, priority_id, created_by, updated_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, 3, ?, ?, ?, ?)`
   )
-    .bind(
-      project.id,
-      nextSeq,
-      issueKey,
-      defType?.id || null,
-      subject,
-      desc,
-      defSt?.id || null,
-      sender?.id || null,
-      sender?.id || null,
-      now,
-      now
-    )
+    .bind(project.id, nextSeq, issueKey, defType?.id || null, subject, desc, defSt?.id || null, sender.id, sender.id, now, now)
     .run();
   await recordActivity(env.DB, {
     projectId: project.id,
     type: 1,
     issueId: res.meta.last_row_id,
     content: { issue_key: issueKey, summary: subject, description: desc.slice(0, 140) },
-    userId: sender?.id || null,
+    userId: sender.id,
   });
   dispatchProjectWebhooks(env, ctx, {
     projectId: project.id,
     event: 'issue.created',
-    actor: sender || { name: fromEmail },
+    actor: sender,
     payload: { issue_key: issueKey, summary: subject, description: desc.slice(0, 400) },
   });
+  return { accepted: 'issue', issueKey };
 }

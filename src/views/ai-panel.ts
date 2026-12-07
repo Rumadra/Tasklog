@@ -4,9 +4,17 @@ import { renderMarkdown } from '../markdown.ts';
 interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
+  /** What the server put in front of the model for this reply. */
+  context?: { issues: number; wikis: number };
 }
 
-const chatMessages: ChatMessage[] = [];
+/** One conversation per project, and one for the whole space; the AI answers from the project it is opened in. */
+const conversations = new Map<string, ChatMessage[]>();
+
+export function clearAiConversations() {
+  conversations.clear();
+  document.getElementById('ai-assistant-drawer')?.remove();
+}
 
 export function toggleAiDrawer(presetMessage: string | null | undefined = null) {
   let drawer = document.getElementById('ai-assistant-drawer');
@@ -25,6 +33,8 @@ export function toggleAiDrawer(presetMessage: string | null | undefined = null) 
 
 async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string | null = null) {
   const projectKey = state.projectMeta?.project?.project_key || '';
+  const chatMessages = conversations.get(projectKey) ?? [];
+  conversations.set(projectKey, chatMessages);
   let prompts: ApiData[] = [];
   try {
     const pRes = await api('/api/ai/prompts');
@@ -51,7 +61,8 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
       ${
         chatMessages.length === 0
           ? `<div class="ai-welcome">
-              <div style="font-weight:700;margin-bottom:6px;">プロジェクトの課題・Wikiをもとにサポートします</div>
+              <div style="font-weight:700;margin-bottom:6px;">${projectKey ? 'このプロジェクト' : '参加しているプロジェクト'}の課題・Wikiをもとにサポートします</div>
+              <div class="text-xs text-muted mb-2">未完了を優先した課題最大60件と、更新の新しいWiki最大10ページの冒頭を参照します。</div>
               <div class="text-xs text-muted mb-3">進捗レポート作成、課題の要約、リスク抽出などをチャットで依頼できます。</div>
               <div class="flex" style="flex-direction:column;gap:6px;">
                 ${quickPresets.map((q) => `<button class="ai-chip" data-ai-preset="${esc(q)}"><span class="icon-inline">${ICONS.sparkle}</span>${esc(q)}</button>`).join('')}
@@ -61,10 +72,10 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
               .map(
                 (m: ChatMessage, idx: number) => `
             <div class="ai-msg ${m.role === 'user' ? 'ai-msg-user' : 'ai-msg-bot'}">
-              <div class="md-body">${m.role === 'user' ? esc(m.content) : renderMarkdown(m.content)}</div>
+              <div class="md-body">${m.role === 'user' ? esc(m.content) : renderMarkdown(m.content, { allowExternalImages: false })}</div>
               ${
                 m.role === 'assistant'
-                  ? `<div class="flex gap-2 mt-2">
+                  ? `${m.context ? `<div class="text-xs text-muted mt-2">課題${m.context.issues}件・Wiki${m.context.wikis}ページを参照</div>` : ''}<div class="flex gap-2 mt-2">
                       <button class="btn btn-xs" data-ai-copy="${idx}">${ICONS.copy} コピー</button>
                       ${projectKey ? `<button class="btn btn-xs" data-ai-save-wiki="${idx}">${ICONS.file} Wikiへ保存</button>` : ''}
                     </div>`
@@ -113,14 +124,15 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
   async function sendMessage(text: string) {
     const trimmed = text.trim();
     if (!trimmed) return;
+    const history = chatMessages.map(({ role, content }) => ({ role, content }));
     chatMessages.push({ role: 'user', content: trimmed });
     renderAiDrawerContent(drawer);
     try {
       const res = await api('/api/ai/chat', {
         method: 'POST',
-        body: { message: trimmed, projectKey },
+        body: { message: trimmed, projectKey, history },
       });
-      chatMessages.push({ role: 'assistant', content: res.reply });
+      chatMessages.push({ role: 'assistant', content: res.reply, context: res.context });
     } catch (err) {
       chatMessages.push({ role: 'assistant', content: `エラーが発生しました: ${(err as ApiError).message}` });
     }
@@ -158,8 +170,7 @@ async function renderAiDrawerContent(drawer: HTMLElement, presetMessage: string 
 
   drawer.querySelectorAll<HTMLElement>('[data-ai-copy]').forEach((b) => {
     b.onclick = () => {
-      copyText(chatMessages[Number(b.dataset.aiCopy)].content);
-      toast('クリップボードにコピーしました');
+      void copyText(chatMessages[Number(b.dataset.aiCopy)].content, 'クリップボードにコピーしました');
     };
   });
 
@@ -216,11 +227,6 @@ export async function runAiReview(textareaEl: HTMLTextAreaElement | HTMLInputEle
             <button class="btn btn-sm" id="ai-copy-rev-btn">${ICONS.copy} クリップボードにコピー</button>
           </div>
         </div>
-        ${
-          res.notes?.length
-            ? `<div class="mt-3 text-sm"><strong>主な変更点:</strong><ul style="margin:6px 0 0;padding-left:18px;">${res.notes.map((n: string) => `<li>${esc(n)}</li>`).join('')}</ul></div>`
-            : ''
-        }
       `,
       (box, close) => {
         box.querySelector<HTMLElement>('#ai-apply-btn')!.onclick = () => {
@@ -229,8 +235,7 @@ export async function runAiReview(textareaEl: HTMLTextAreaElement | HTMLInputEle
           close();
         };
         box.querySelector<HTMLElement>('#ai-copy-rev-btn')!.onclick = () => {
-          copyText(res.suggestion);
-          toast('クリップボードにコピーしました');
+          void copyText(res.suggestion, 'クリップボードにコピーしました');
         };
       }
     );

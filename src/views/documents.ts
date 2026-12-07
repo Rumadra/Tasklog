@@ -1,4 +1,4 @@
-import { api, state, esc, toast, formatDateTime, ICONS, icon } from '../api.ts';
+import { api, esc, toast, formatDateTime, ICONS, icon } from '../api.ts';
 import type { ApiData } from '../api.ts';
 import type { IconName } from '../icons.ts';
 import { renderMarkdown } from '../markdown.ts';
@@ -18,7 +18,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
   async function load() {
     const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/documents`);
     docs = res.documents || [];
-    if (!activeId && docs.length > 0) activeId = docs[0].id;
+    if ((!activeId || !docs.some((d) => d.id === activeId)) && docs.length > 0) activeId = docs[0].id;
     const current = docs.find((d) => d.id === activeId) || null;
 
     function buildTree(parentId: number | null = null, depth = 0): string {
@@ -28,7 +28,7 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
           const childrenHtml = buildTree(d.id, depth + 1);
           return `
             <div>
-              <div class="flex items-center justify-between" style="padding:5px 8px 5px ${10 + depth * 16}px;border-radius:4px;cursor:pointer;${d.id === activeId ? 'background:#e6f4ee;font-weight:700;color:#00836b;' : ''}" data-doc-id="${d.id}">
+              <div class="flex items-center justify-between" style="padding:5px 8px 5px ${10 + depth * 16}px;border-radius:4px;cursor:pointer;${d.id === activeId ? 'background:color-mix(in srgb, var(--link) 9%, #fff);font-weight:700;color:var(--link);' : ''}" data-doc-id="${d.id}">
                 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:inline-flex;align-items:center;gap:6px;">${docIconHtml(d.icon, 14)} ${esc(d.title)}</span>
                 <button type="button" class="icon-btn" style="width:22px;height:22px;font-size:12px;" data-add-child="${d.id}" title="子ドキュメントを追加">+</button>
               </div>
@@ -58,9 +58,9 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
               <input class="form-control" name="title" value="${esc(current.title)}" required placeholder="タイトル" style="font-size:16px;font-weight:700;" />
             </div>
             <div class="md-editor-box" id="doc-md-editor">
-              <textarea name="content" id="doc-content-ta" style="min-height:420px;font-family:ui-monospace,Menlo,monospace;" placeholder="Markdownでドキュメントを記述...（@メンション・画像貼付/D&D対応）">${esc(current.content || '')}</textarea>
+              <textarea name="content" id="doc-content-ta" style="min-height:420px;font-family:ui-monospace,Menlo,monospace;" placeholder="Markdownでドキュメントを記述...（画像貼付/D&D対応）">${esc(current.content || '')}</textarea>
               <div id="doc-preview-box" class="md-body" style="display:none;padding:16px;min-height:420px;background:#fafafa;"></div>
-              ${renderMarkdownToolbarHtml('doc')}
+              ${renderMarkdownToolbarHtml('doc', { mention: false })}
             </div>
           </div>
         </form>
@@ -152,10 +152,20 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
       };
     const subBtn = container.querySelector<HTMLElement>('#doc-add-sub-btn');
     if (subBtn && current) subBtn.onclick = () => createDoc(current.id);
+    const countDescendants = (parentId: number): number =>
+      docs
+        .filter((d) => d.parent_id === parentId)
+        .reduce((sum, child) => sum + 1 + countDescendants(child.id), 0);
+
     const delBtn = container.querySelector<HTMLElement>('#doc-del-btn');
     if (delBtn && current) {
       delBtn.onclick = async () => {
-        if (!confirm(`ドキュメント「${current.title}」を削除しますか？`)) return;
+        const descendants = countDescendants(current.id);
+        const promptText =
+          descendants > 0
+            ? `ドキュメント「${current.title}」と配下の${descendants}件の子ドキュメントを削除しますか？`
+            : `ドキュメント「${current.title}」を削除しますか？`;
+        if (!confirm(promptText)) return;
         await api(`/api/projects/${encodeURIComponent(projectKey)}/documents/${current.id}`, { method: 'DELETE' });
         toast('ドキュメントを削除しました');
         activeId = null;
@@ -174,16 +184,9 @@ export async function renderDocuments(container: HTMLElement, projectKey: string
     if (form && current) {
       const docTa = container.querySelector<HTMLTextAreaElement>('#doc-content-ta')!;
       const docPrev = container.querySelector<HTMLElement>('#doc-preview-box');
-      bindMarkdownToolbar(
-        container.querySelector<HTMLElement>('#doc-md-editor')!,
-        docTa,
-        docPrev,
-        'doc',
-        state.projectMeta?.members || [],
-        {
-          projectKey,
-        }
-      );
+      bindMarkdownToolbar(container.querySelector<HTMLElement>('#doc-md-editor')!, docTa, docPrev, 'doc', [], {
+        projectKey,
+      });
       form.onsubmit = async (e) => {
         e.preventDefault();
         const body = Object.fromEntries(new FormData(form).entries());

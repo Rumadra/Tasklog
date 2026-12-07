@@ -1,8 +1,9 @@
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
 import { json, error, parseBody } from '#server/http.ts';
-import { projectFallback, requireProject } from '#server/projects.ts';
+import { projectFallback, requireProjectAdmin } from '#server/projects.ts';
 import { isValidHttpUrl } from '#server/project-webhooks.ts';
+import { parseWebhookEvents } from '#server/webhooks.ts';
 import type { ProjectWebhookRow } from '#server/types.ts';
 
 export const PATCH = defineHandler(async (c) => {
@@ -10,7 +11,7 @@ export const PATCH = defineHandler(async (c) => {
   // Only digits name a webhook; anything else is an unknown path under the project.
   if (id === null) return projectFallback(c);
   const { request, env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, project } = await requireProjectAdmin(c);
   if (denied) return denied;
   const whId = Number(id);
   // Id 0 is not an id, and this method needs one.
@@ -26,7 +27,12 @@ export const PATCH = defineHandler(async (c) => {
   const nextName = body.name !== undefined ? String(body.name).trim() || existing.name : existing.name;
   const nextSecret = body.secret !== undefined ? String(body.secret).trim() : existing.secret;
   const nextFormat = ['json', 'slack', 'discord'].includes(body.payload_format) ? body.payload_format : existing.payload_format;
-  const nextEvents = Array.isArray(body.events) ? JSON.stringify(body.events) : existing.events_json;
+  let nextEvents = existing.events_json;
+  if (body.events !== undefined) {
+    const parsed = parseWebhookEvents(body.events);
+    if (parsed.error !== null) return error(parsed.error, 400);
+    nextEvents = JSON.stringify(parsed.events);
+  }
   const nextActive = body.active !== undefined ? (body.active ? 1 : 0) : existing.active;
 
   await env.DB.prepare(
@@ -42,7 +48,7 @@ export const DELETE = defineHandler(async (c) => {
   // Only digits name a webhook; anything else is an unknown path under the project.
   if (id === null) return projectFallback(c);
   const { env } = apiContext(c);
-  const { denied, project } = await requireProject(c);
+  const { denied, project } = await requireProjectAdmin(c);
   if (denied) return denied;
   const whId = Number(id);
   // Id 0 is not an id, and this method needs one.

@@ -36,7 +36,6 @@ const UNDOCUMENTED = new Set(
     'api/mcp.ts': ['GET', 'DELETE'],
     'api/projects/[key]/wikis/[...wiki].ts': ['POST', 'PUT'],
     'api/projects/[key]/wikis/index.ts': ['PUT', 'PATCH', 'DELETE'],
-    'api/scim/v2/Users.ts': ['PUT', 'PATCH', 'DELETE'],
   }).flatMap(([file, methods]) => methods.map((method) => `${file} ${method}`))
 );
 

@@ -1,55 +1,79 @@
 import { defineHandler } from 'void';
+import { recordAuditLog } from '#server/audit.ts';
 import { requireAuth, requireAdmin } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
-import { json, parseBody, nowSql } from '#server/http.ts';
+import { json, error, parseBody, nowSql } from '#server/http.ts';
+import { isThemeId } from '#server/themes.ts';
 import type { SpaceSettingsRow } from '#server/types.ts';
 
-type SpaceView = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'space_key' | 'theme' | 'default_lang' | 'allow_signup'> & {
-  has_github_token: number;
-};
+type SpaceView = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'theme' | 'allow_signup'> & { has_github_token: number };
+
+function loadSpace(db: D1Database): Promise<SpaceView | null> {
+  return db
+    .prepare(
+      "SELECT id, space_name, theme, allow_signup, CASE WHEN COALESCE(github_default_token, '') != '' THEN 1 ELSE 0 END AS has_github_token FROM space_settings WHERE id = 1"
+    )
+    .first<SpaceView>();
+}
 
 export const GET = defineHandler(async (c) => {
   const { env } = apiContext(c);
   const { denied } = requireAuth(c.get('currentUser'));
   if (denied) return denied;
-  const space = await env.DB.prepare(
-    "SELECT id, space_name, space_key, theme, default_lang, allow_signup, CASE WHEN github_default_token != '' THEN 1 ELSE 0 END as has_github_token FROM space_settings WHERE id = 1"
-  ).first<SpaceView>();
-  return json({ space });
+  return json({ space: await loadSpace(env.DB) });
 });
 
+/**
+ * Changes the space name (the header and dashboard title), the default theme (pages outside a project),
+ * self-signup, and the GitHub token used for repositories that have none of their own.
+ * An empty `github_default_token` keeps the saved token; `clear_github_default_token: true` removes it.
+ */
 export const PATCH = defineHandler(async (c) => {
   const { request, env } = apiContext(c);
-  const { denied } = requireAdmin(c.get('currentUser'));
+  const { denied, user } = requireAdmin(c.get('currentUser'));
   if (denied) return denied;
   const body = await parseBody(request);
-  const updates: string[] = [];
-  const params: (string | number)[] = [];
+  const updates = new Map<string, string | number>();
+
   if (body.space_name !== undefined) {
-    updates.push('space_name = ?');
-    params.push(String(body.space_name).trim() || 'Tasklog Space');
+    const name = String(body.space_name).trim();
+    if (!name || name.length > 100) return error('スペース名は1〜100文字で入力してください', 400, 'INVALID_SETTING');
+    updates.set('space_name', name);
   }
   if (body.theme !== undefined) {
-    updates.push('theme = ?');
-    params.push(String(body.theme));
+    if (!isThemeId(body.theme)) return error(`テーマ ${String(body.theme)} はありません`, 400, 'INVALID_SETTING');
+    updates.set('theme', body.theme);
   }
   if (body.allow_signup !== undefined) {
-    updates.push('allow_signup = ?');
-    params.push(body.allow_signup ? 1 : 0);
+    if (typeof body.allow_signup !== 'boolean') return error('allow_signup は true か false で指定してください', 400, 'INVALID_SETTING');
+    updates.set('allow_signup', body.allow_signup ? 1 : 0);
   }
-  if (body.github_default_token !== undefined) {
-    updates.push('github_default_token = ?');
-    params.push(String(body.github_default_token).trim());
+  if (body.clear_github_default_token === true) {
+    updates.set('github_default_token', '');
+  } else if (typeof body.github_default_token === 'string' && body.github_default_token.trim()) {
+    updates.set('github_default_token', body.github_default_token.trim());
   }
-  if (updates.length > 0) {
-    updates.push('updated_at = ?');
-    params.push(nowSql());
-    await env.DB.prepare(`UPDATE space_settings SET ${updates.join(', ')} WHERE id = 1`)
-      .bind(...params)
+
+  // The form sends every field; the audit log names only the settings whose value changed.
+  const current = await env.DB.prepare('SELECT * FROM space_settings WHERE id = 1').first<Record<string, unknown>>();
+  for (const [column, value] of updates) {
+    if (current?.[column] === value) updates.delete(column);
+  }
+  if (updates.size > 0) {
+    const columns = [...updates.keys()];
+    await env.DB.prepare(`UPDATE space_settings SET ${columns.map((col) => `${col} = ?`).join(', ')}, updated_at = ? WHERE id = 1`)
+      .bind(...updates.values(), nowSql())
       .run();
+    const space = await loadSpace(env.DB);
+    await recordAuditLog(env.DB, {
+      user,
+      action: 'スペース設定を更新',
+      category: 'space',
+      target: space?.space_name ?? '',
+      details: { changed: columns },
+      request,
+    });
+    return json({ space });
   }
-  const space = await env.DB.prepare(
-    'SELECT id, space_name, space_key, theme, default_lang, allow_signup, CASE WHEN github_default_token != "" THEN 1 ELSE 0 END as has_github_token FROM space_settings WHERE id = 1'
-  ).first<SpaceView>();
-  return json({ space });
+  return json({ space: await loadSpace(env.DB) });
 });

@@ -1,0 +1,615 @@
+import { api, state, esc, toast, openModal, copyText, avatarHtml, ICONS, formatDateShort, isOverdue, flameIconHtml } from '../api.ts';
+import type { ApiData } from '../api.ts';
+import { renderMarkdown } from '../markdown.ts';
+
+function parseYmd(s: unknown): Date | null {
+  if (!s) return null;
+  const parts = String(s).slice(0, 10).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return null;
+  return new Date(Date.UTC(parts[0], parts[1] - 1, parts[2]));
+}
+function formatYmd(dt: Date): string {
+  return dt.toISOString().slice(0, 10);
+}
+function diffDays(a: Date, b: Date): number {
+  return Math.round((b.getTime() - a.getTime()) / 86400000);
+}
+function addDaysDate(dt: Date, n: number): Date {
+  return new Date(dt.getTime() + n * 86400000);
+}
+function hexToSoftBg(hex: string | null | undefined, alpha = 0.42): string {
+  if (!hex || !hex.startsWith('#') || (hex.length !== 7 && hex.length !== 4)) return 'rgba(68,136,197,0.42)';
+  const full = hex.length === 4 ? '#' + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3] : hex;
+  const r = parseInt(full.slice(1, 3), 16);
+  const g = parseInt(full.slice(3, 5), 16);
+  const b = parseInt(full.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+interface DayCell {
+  dt: Date;
+  ymd: string;
+  year: number;
+  month: number;
+  day: number;
+  dow: number;
+  isWeekend: boolean;
+  isToday: boolean;
+}
+
+export async function renderGantt(container: HTMLElement, projectKey: string | null = null) {
+  const isCrossProject = !projectKey;
+  const meta = projectKey ? state.projectMeta : null;
+  let filterOpen = true;
+  let scale = 'day'; // day | week | month
+  let grouping = isCrossProject ? 'project' : 'none';
+  let hideLeft = false;
+  let includeClosed = true;
+  let selectedProjects: string[] = projectKey ? [projectKey] : state.projects.slice(0, 6).map((p) => p.project_key);
+  let issueTypeId = '';
+  let categoryId = '';
+  let milestoneId = '';
+  let assigneeId = '';
+  let sideIssueKey: string | null = null;
+
+  const today = new Date();
+  const todayUtc = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
+  let rangeStart = addDaysDate(todayUtc, -10);
+
+  async function loadSidePanel(issueKey: string | null) {
+    sideIssueKey = issueKey;
+    const host = container.querySelector<HTMLElement>('#gantt-sidepanel-host');
+    if (!host) return;
+    if (!issueKey) {
+      host.innerHTML = '';
+      return;
+    }
+    host.innerHTML = `<div class="issue-slideover"><div class="empty-state">読み込み中...</div></div>`;
+    try {
+      const data = await api(`/api/issues/${encodeURIComponent(issueKey)}`);
+      const i = data.issue;
+      host.innerHTML = `
+        <div class="issue-slideover" style="width:380px;">
+          <div class="flex justify-between items-center mb-2">
+            <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:700;">${esc(i.issue_key)}</a>
+            <button type="button" class="icon-btn" id="gantt-close-side" aria-label="閉じる">${ICONS.close}</button>
+          </div>
+          <h3 style="margin:0 0 8px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
+          <div class="flex gap-2 items-center mb-3">
+            <span class="pill pill-status" style="background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span>
+            <span class="text-xs text-muted">担当: ${esc(i.assignee_name || '未設定')}</span>
+          </div>
+          <div class="text-xs text-muted mb-3">期間: <strong>${esc(formatDateShort(i.start_date) || '未設定')}</strong> 〜 <strong>${esc(formatDateShort(i.due_date) || '未設定')}</strong></div>
+          <div class="md-body" style="padding:10px;background:#fafafa;border-radius:4px;border:1px solid #ececec;margin-bottom:12px;max-height:220px;overflow-y:auto;">
+            ${renderMarkdown(i.description || '（詳細なし）')}
+          </div>
+          <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="btn btn-primary btn-sm" style="width:100%;">課題詳細ページを開く</a>
+        </div>
+      `;
+      host.querySelector<HTMLElement>('#gantt-close-side')!.onclick = () => loadSidePanel(null);
+    } catch (err) {
+      console.warn(`Issue ${issueKey} could not be loaded into the side panel:`, err);
+      host.innerHTML = '';
+    }
+  }
+
+  function openUndatedModal(undatedIssues: ApiData[]) {
+    openModal(
+      `開始・期限日が未設定の課題 (${undatedIssues.length}件)`,
+      undatedIssues.length
+        ? `<div style="max-height:380px;overflow-y:auto;">
+            <table class="data-table">
+              <thead><tr><th>キー</th><th>件名</th><th>状態</th></tr></thead>
+              <tbody>
+                ${undatedIssues
+                  .map(
+                    (i: ApiData) => `<tr>
+                    <td style="white-space:nowrap;"><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="font-weight:700;">${esc(i.issue_key)}</a></td>
+                    <td><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="color:#222;">${esc(i.summary)}</a></td>
+                    <td><span class="pill pill-status" style="min-width:68px;background:${esc(i.status_color || '#ed8077')}">${esc(i.status_name || '')}</span></td>
+                  </tr>`
+                  )
+                  .join('')}
+              </tbody>
+            </table>
+          </div>`
+        : '<div class="empty-state">未設定の課題はありません</div>',
+      (box, close) => {
+        box.querySelectorAll<HTMLElement>('.undated-link').forEach((a) => {
+          a.onclick = () => close();
+        });
+      }
+    );
+  }
+
+  async function load() {
+    const q = new URLSearchParams();
+    if (selectedProjects.length > 0) q.set('projects', selectedProjects.join(','));
+    if (assigneeId) q.set('assigneeId', assigneeId);
+    if (issueTypeId) q.set('issueTypeId', issueTypeId);
+    if (categoryId) q.set('categoryId', categoryId);
+    if (milestoneId) q.set('milestoneId', milestoneId);
+    q.set('includeClosed', String(includeClosed));
+
+    const data = await api(`/api/gantt?${q.toString()}`);
+    const allIssues = data.issues || [];
+    const datedIssues = allIssues.filter((i: ApiData) => i.start_date || i.due_date);
+    const undatedIssues = data.undatedIssues || [];
+    const milestones = data.milestones || [];
+
+    const totalDays = scale === 'month' ? 150 : scale === 'week' ? 84 : 48;
+    const dayWidth = scale === 'month' ? 8 : scale === 'week' ? 16 : 28;
+    const timelineWidth = totalDays * dayWidth;
+
+    const days: DayCell[] = [];
+    for (let i = 0; i < totalDays; i++) {
+      const dt = addDaysDate(rangeStart, i);
+      const dow = dt.getUTCDay();
+      days.push({
+        dt,
+        ymd: formatYmd(dt),
+        year: dt.getUTCFullYear(),
+        month: dt.getUTCMonth() + 1,
+        day: dt.getUTCDate(),
+        dow,
+        isWeekend: dow === 0 || dow === 6,
+        isToday: diffDays(todayUtc, dt) === 0,
+      });
+    }
+
+    // Build year header spans
+    const yearSpans: { year: number; count: number }[] = [];
+    for (const d of days) {
+      if (!yearSpans.length || yearSpans[yearSpans.length - 1].year !== d.year) {
+        yearSpans.push({ year: d.year, count: 1 });
+      } else {
+        yearSpans[yearSpans.length - 1].count++;
+      }
+    }
+
+    // Build month or day header cells
+    let unitCellsHtml = '';
+    if (scale === 'month') {
+      const months: { key: string; month: number; count: number }[] = [];
+      for (const d of days) {
+        const key = `${d.year}-${d.month}`;
+        if (!months.length || months[months.length - 1].key !== key) {
+          months.push({ key, month: d.month, count: 1 });
+        } else {
+          months[months.length - 1].count++;
+        }
+      }
+      unitCellsHtml = months.map((m) => `<div class="gantt-unit-cell" style="width:${m.count * dayWidth}px;">${m.month}月</div>`).join('');
+    } else {
+      unitCellsHtml = days
+        .map(
+          (d, idx) => `
+        <div class="gantt-unit-cell ${d.isWeekend ? 'weekend' : ''} ${d.isToday ? 'today' : ''}" style="width:${dayWidth}px;">
+          <span style="font-size:9px;color:#777;">${d.day === 1 || idx === 0 ? `${d.month}月` : '&nbsp;'}</span>
+          <span>${scale === 'week' && d.dow !== 1 && d.day !== 1 ? '' : d.day}</span>
+        </div>
+      `
+        )
+        .join('');
+    }
+
+    // Milestone flags positioned on timeline
+    const milestoneFlagsHtml = milestones
+      .filter((m: ApiData) => m.release_due_date)
+      .map((m: ApiData) => {
+        const dt = parseYmd(m.release_due_date);
+        if (!dt) return '';
+        const off = diffDays(rangeStart, dt);
+        if (off < 0 || off >= totalDays) return '';
+        return `<div class="gantt-milestone-flag" style="left:${off * dayWidth}px;" title="マイルストーン: ${esc(m.name)} (${esc(m.release_due_date)})"><span class="icon-inline">${ICONS.flag}</span> ${esc(m.name)}</div>`;
+      })
+      .join('');
+
+    const todayOffset = diffDays(rangeStart, todayUtc);
+    const todayLineLeft = todayOffset >= 0 && todayOffset < totalDays ? todayOffset * dayWidth + dayWidth / 2 : -1;
+
+    // Group issues
+    const groups = new Map<string, ApiData[]>();
+    for (const iss of datedIssues) {
+      let gName = 'すべての課題';
+      if (grouping === 'project') gName = `${iss.project_name} (${iss.project_key})`;
+      else if (grouping === 'assignee') gName = iss.assignee_name || '担当者なし';
+      else if (grouping === 'milestone') gName = iss.milestone_name || 'マイルストーンなし';
+      else if (grouping === 'category') gName = iss.category_name || 'カテゴリーなし';
+      if (!groups.has(gName)) groups.set(gName, []);
+      groups.get(gName)!.push(iss);
+    }
+
+    let leftRowsHtml = '';
+    let rightRowsHtml = '';
+
+    for (const [gName, list] of groups.entries()) {
+      const overdueInGroup = list.filter((x) => isOverdue(x.due_date, x.is_closed)).length;
+      if (grouping !== 'none') {
+        leftRowsHtml += `
+          <div class="gantt-group-row">
+            <span>▾ ${esc(gName)} (${list.length})</span>
+            ${overdueInGroup > 0 ? `<span style="background:#fdecec;color:#d9383a;font-size:10px;padding:1px 7px;border-radius:10px;font-weight:700;display:inline-flex;align-items:center;gap:3px;">${ICONS.flame} 期限切れ ${overdueInGroup}件</span>` : ''}
+          </div>`;
+        rightRowsHtml += `<div class="gantt-group-row" style="width:${timelineWidth}px;"></div>`;
+      }
+
+      for (const iss of list) {
+        const sDt = parseYmd(iss.start_date) || parseYmd(iss.due_date);
+        const eDt = parseYmd(iss.due_date) || parseYmd(iss.start_date);
+        const isParent = Number(iss.child_count || 0) > 0;
+        const isChild = Boolean(iss.parent_issue_id);
+        const overdue = isOverdue(iss.due_date, iss.is_closed);
+
+        let barHtml = '';
+        if (sDt && eDt) {
+          const startIdx = diffDays(rangeStart, sDt);
+          const spanDays = Math.max(1, diffDays(sDt, eDt) + 1);
+          const leftPx = startIdx * dayWidth;
+          const widthPx = Math.max(Math.max(dayWidth, 14), spanDays * dayWidth - 1);
+          const accentColor = iss.status_color || '#4488c5';
+          const barBg = hexToSoftBg(accentColor, isParent ? 0.55 : 0.48);
+          barHtml = `
+            <div class="gantt-bar ${isParent ? 'is-parent' : ''}"
+                 data-bar-key="${esc(iss.issue_key)}"
+                 data-start="${esc(formatYmd(sDt))}"
+                 data-end="${esc(formatYmd(eDt))}"
+                 style="left:${leftPx}px;width:${widthPx}px;background:${barBg};border:1px solid ${esc(accentColor)};--bar-accent:${esc(accentColor)};"
+                 title="${esc(iss.issue_key)} ${esc(iss.summary)} (${esc(formatDateShort(formatYmd(sDt)))} 〜 ${esc(formatDateShort(formatYmd(eDt)))}) ドラッグで移動・端ドラッグで期間変更">
+              <div class="gantt-bar-handle left" data-resize="left"></div>
+              <span class="gantt-bar-label">${esc(iss.issue_key)} ${esc(iss.summary)}</span>
+              <div class="gantt-bar-handle right" data-resize="right"></div>
+            </div>
+          `;
+        }
+
+        leftRowsHtml += `
+          <div class="gantt-row ${isChild ? 'is-child' : ''}" data-row-key="${esc(iss.issue_key)}" style="padding:0 10px 0 ${isChild ? '22px' : '12px'};gap:8px;cursor:pointer;">
+            <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:#00836b;font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
+            </span>
+            <span style="width:28px;flex-shrink:0;display:flex;justify-content:center;">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
+            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;background:${esc(iss.status_color || '#ed8077')}">${esc(iss.status_name || '')}</span>
+            <span style="width:16px;flex-shrink:0;text-align:center;">${overdue ? flameIconHtml() : ''}</span>
+          </div>
+        `;
+
+        rightRowsHtml += `
+          <div class="gantt-row ${isChild ? 'is-child' : ''}" style="width:${timelineWidth}px;">
+            ${barHtml}
+          </div>
+        `;
+      }
+    }
+
+    container.innerHTML = `
+      <div class="bl-section-head">
+        <button type="button" class="bl-section-title" id="g-toggle-filter">
+          <span>${filterOpen ? '⌃' : '⌄'}</span> ${isCrossProject ? 'ガントチャート（プロジェクト横断）' : 'ガントチャート'}
+        </button>
+        <div class="flex gap-2">
+          <button type="button" class="btn-pill" id="g-copy-url">${ICONS.link} 短いURL</button>
+          ${projectKey ? `<button type="button" class="btn-pill" id="g-save-filter">${ICONS.filterPlus} 検索条件を保存</button>` : ''}
+        </div>
+      </div>
+
+      <div style="${filterOpen ? '' : 'display:none;'}" class="mb-3">
+        ${
+          isCrossProject
+            ? `<div class="filter-strip mb-2">
+                <span class="filter-strip-label">プロジェクト:</span>
+                ${state.projects
+                  .map(
+                    (p) =>
+                      `<button type="button" class="bl-chip-green ${selectedProjects.includes(p.project_key) ? 'active' : ''}" data-toggle-proj="${esc(p.project_key)}">${esc(p.name)} (${esc(p.project_key)})</button>`
+                  )
+                  .join('')}
+              </div>`
+            : meta
+              ? `<div class="issues-filter-grid mb-2" style="grid-template-columns:repeat(5, minmax(120px, 1fr));">
+                  <div class="filter-field">
+                    <label>種別</label>
+                    <select class="form-control" id="g-type">
+                      <option value=""></option>
+                      ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}" ${String(issueTypeId) === String(t.id) ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="filter-field">
+                    <label>状態</label>
+                    <select class="form-control" id="g-closed">
+                      <option value="true" ${includeClosed ? 'selected' : ''}>すべて（完了含む）</option>
+                      <option value="false" ${!includeClosed ? 'selected' : ''}>完了以外</option>
+                    </select>
+                  </div>
+                  <div class="filter-field">
+                    <label>カテゴリー</label>
+                    <select class="form-control" id="g-cat">
+                      <option value=""></option>
+                      ${meta.categories.map((c: ApiData) => `<option value="${c.id}" ${String(categoryId) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="filter-field">
+                    <label>マイルストーン</label>
+                    <select class="form-control" id="g-ms">
+                      <option value=""></option>
+                      ${meta.milestones.map((m: ApiData) => `<option value="${m.id}" ${String(milestoneId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                  <div class="filter-field">
+                    <label>担当者</label>
+                    <div class="assignee-filter-wrap">
+                      <select class="form-control" id="g-assignee">
+                        <option value=""></option>
+                        ${meta.members.map((m: ApiData) => `<option value="${m.id}" ${String(assigneeId) === String(m.id) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+                      </select>
+                      <button type="button" class="btn-circle ${String(assigneeId) === String(state.user?.id) ? 'active' : ''}" id="g-assignee-me" title="自分が担当">${ICONS.me}</button>
+                    </div>
+                  </div>
+                </div>`
+              : ''
+        }
+
+        <div class="flex justify-between items-center gap-2" style="flex-wrap:wrap;margin-top:8px;">
+          <div class="flex items-end gap-2" style="flex-wrap:wrap;">
+            <div class="filter-field">
+              <label>開始日</label>
+              <input class="form-control" type="date" id="g-start-date" value="${esc(formatYmd(rangeStart))}" style="width:142px;height:32px;" />
+            </div>
+            <button type="button" class="btn btn-sm" id="g-today" style="height:32px;color:#00836b;">今日</button>
+            <button type="button" class="icon-btn" id="g-prev" title="前へ">‹</button>
+            <button type="button" class="icon-btn" id="g-next" title="次へ">›</button>
+            <div class="filter-field">
+              <label>スケール</label>
+              <select class="form-control" id="g-scale" style="width:92px;height:32px;">
+                <option value="day" ${scale === 'day' ? 'selected' : ''}>日</option>
+                <option value="week" ${scale === 'week' ? 'selected' : ''}>週</option>
+                <option value="month" ${scale === 'month' ? 'selected' : ''}>月</option>
+              </select>
+            </div>
+            <div class="filter-field">
+              <label>グルーピング</label>
+              <select class="form-control" id="g-group" style="width:140px;height:32px;">
+                <option value="none" ${grouping === 'none' ? 'selected' : ''}>なし</option>
+                ${isCrossProject ? `<option value="project" ${grouping === 'project' ? 'selected' : ''}>プロジェクト</option>` : ''}
+                <option value="assignee" ${grouping === 'assignee' ? 'selected' : ''}>担当者</option>
+                <option value="milestone" ${grouping === 'milestone' ? 'selected' : ''}>マイルストーン</option>
+                <option value="category" ${grouping === 'category' ? 'selected' : ''}>カテゴリー</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <button type="button" class="btn-pill" id="g-undated-btn">${ICONS.issues} 開始・期限日が未設定の課題 ${data.undatedCount || 0}件</button>
+          </div>
+        </div>
+      </div>
+
+      ${
+        datedIssues.length === 0
+          ? `<div style="background:#fff9db;border:1px solid #ead88b;border-radius:4px;padding:18px 22px;color:#5c4d00;font-size:13px;">
+              <strong>ⓘ 開始日または期限日が設定された課題が見つかりませんでした。</strong>
+              <ul style="margin:8px 0 0;padding-left:20px;line-height:1.7;">
+                <li>課題に開始日や期限日を設定するとガントチャートにバーが表示されます。</li>
+                <li>右上の「開始・期限日が未設定の課題 (${data.undatedCount || 0}件)」から未設定の課題を確認できます。</li>
+              </ul>
+            </div>`
+          : `<div class="issues-split-wrap">
+              <div class="gantt-container" style="flex:1;min-width:0;">
+                <div class="gantt-left ${hideLeft ? 'hidden' : ''}">
+                  <div class="gantt-top-bar">
+                    <button type="button" id="g-toggle-left" style="background:none;border:none;color:#555;font-size:12px;font-weight:600;cursor:pointer;">⇤ 隠す</button>
+                    ${projectKey ? `<a href="/projects/${esc(projectKey)}/add" data-nav="/projects/${esc(projectKey)}/add" class="btn btn-dark btn-xs">+ 課題の追加</a>` : ''}
+                  </div>
+                  <div class="gantt-sub-header">
+                    <span style="flex:1;">件名</span>
+                    <span style="width:36px;text-align:center;">担当者</span>
+                    <span style="width:78px;text-align:center;">状態</span>
+                    <span style="width:16px;"></span>
+                  </div>
+                  ${leftRowsHtml}
+                </div>
+                <div class="gantt-right">
+                  ${hideLeft ? `<button type="button" id="g-show-left" class="btn btn-xs" style="position:absolute;top:5px;left:6px;z-index:10;">⇥ 一覧を表示</button>` : ''}
+                  <div class="gantt-timeline-head" style="width:${timelineWidth}px;">
+                    <div class="gantt-year-row">
+                      ${yearSpans.map((y) => `<div class="gantt-year-cell" style="width:${y.count * dayWidth}px;">${y.year}年</div>`).join('')}
+                    </div>
+                    <div class="gantt-unit-row">
+                      ${milestoneFlagsHtml}
+                      ${unitCellsHtml}
+                    </div>
+                  </div>
+                  <div style="position:relative;">
+                    ${todayLineLeft >= 0 ? `<div class="gantt-today-line" style="left:${todayLineLeft}px;"></div>` : ''}
+                    ${rightRowsHtml}
+                  </div>
+                </div>
+              </div>
+              <div id="gantt-sidepanel-host"></div>
+            </div>`
+      }
+    `;
+
+    // Bind controls
+    container.querySelector<HTMLElement>('#g-toggle-filter')!.onclick = () => {
+      filterOpen = !filterOpen;
+      load();
+    };
+    container.querySelector<HTMLElement>('#g-copy-url')!.onclick = () => {
+      copyText(location.href);
+      toast('ガントチャートURLをコピーしました');
+    };
+    const saveF = container.querySelector<HTMLElement>('#g-save-filter');
+    if (saveF && meta) {
+      saveF.onclick = async () => {
+        const name = prompt('保存するフィルタ名');
+        if (!name) return;
+        await api('/api/filters', {
+          method: 'POST',
+          body: { name, project_id: meta.project.id, query: { issueTypeId, categoryId, milestoneId, assigneeId } },
+        });
+        toast(`フィルタ「${name}」を保存しました`);
+      };
+    }
+
+    container.querySelector<HTMLInputElement>('#g-start-date')!.onchange = (e: Event) => {
+      const parsed = parseYmd((e.target as HTMLInputElement).value);
+      if (parsed) {
+        rangeStart = parsed;
+        load();
+      }
+    };
+    container.querySelector<HTMLElement>('#g-prev')!.onclick = () => {
+      rangeStart = addDaysDate(rangeStart, scale === 'month' ? -30 : -14);
+      load();
+    };
+    container.querySelector<HTMLElement>('#g-next')!.onclick = () => {
+      rangeStart = addDaysDate(rangeStart, scale === 'month' ? 30 : 14);
+      load();
+    };
+    container.querySelector<HTMLElement>('#g-today')!.onclick = () => {
+      rangeStart = addDaysDate(todayUtc, -10);
+      load();
+    };
+    container.querySelector<HTMLSelectElement>('#g-scale')!.onchange = (e: Event) => {
+      scale = (e.target as HTMLSelectElement).value;
+      load();
+    };
+    container.querySelector<HTMLSelectElement>('#g-group')!.onchange = (e: Event) => {
+      grouping = (e.target as HTMLSelectElement).value;
+      load();
+    };
+    container.querySelector<HTMLElement>('#g-undated-btn')!.onclick = () => openUndatedModal(undatedIssues);
+
+    const bindOpt = (sel: string, setter: (v: string) => void) => {
+      const el = container.querySelector<HTMLSelectElement>(sel);
+      if (el)
+        el.onchange = (e: Event) => {
+          setter((e.target as HTMLSelectElement).value);
+          load();
+        };
+    };
+    bindOpt('#g-type', (v: string) => {
+      issueTypeId = v;
+    });
+    bindOpt('#g-closed', (v: string) => {
+      includeClosed = v === 'true';
+    });
+    bindOpt('#g-cat', (v: string) => {
+      categoryId = v;
+    });
+    bindOpt('#g-ms', (v: string) => {
+      milestoneId = v;
+    });
+    bindOpt('#g-assignee', (v: string) => {
+      assigneeId = v;
+    });
+
+    const meBtn = container.querySelector<HTMLElement>('#g-assignee-me');
+    if (meBtn) {
+      meBtn.onclick = () => {
+        const myId = String(state.user?.id || '');
+        assigneeId = String(assigneeId) === myId ? '' : myId;
+        load();
+      };
+    }
+
+    const hideBtn = container.querySelector<HTMLElement>('#g-toggle-left');
+    if (hideBtn)
+      hideBtn.onclick = () => {
+        hideLeft = true;
+        load();
+      };
+    const showBtn = container.querySelector<HTMLElement>('#g-show-left');
+    if (showBtn)
+      showBtn.onclick = () => {
+        hideLeft = false;
+        load();
+      };
+
+    container.querySelectorAll<HTMLElement>('[data-toggle-proj]').forEach((b) => {
+      b.onclick = () => {
+        const key = b.dataset.toggleProj!;
+        if (selectedProjects.includes(key)) selectedProjects = selectedProjects.filter((k) => k !== key);
+        else selectedProjects.push(key);
+        load();
+      };
+    });
+
+    container.querySelectorAll<HTMLElement>('.gantt-row[data-row-key]').forEach((row) => {
+      row.onclick = () => loadSidePanel(row.dataset.rowKey!);
+    });
+
+    // Interactive Drag-to-Move & Edge-Resize on Gantt Bars!
+    container.querySelectorAll<HTMLElement>('.gantt-bar').forEach((bar) => {
+      bar.onmousedown = (e: MouseEvent) => {
+        e.preventDefault();
+        const resizeMode = (e.target as HTMLElement).dataset.resize || 'move';
+        const startX = e.clientX;
+        const origLeft = parseFloat(bar.style.left) || 0;
+        const origWidth = parseFloat(bar.style.width) || dayWidth;
+        const origStartDt = parseYmd(bar.dataset.start)!;
+        const origEndDt = parseYmd(bar.dataset.end)!;
+        let moved = false;
+
+        const onMove = (ev: MouseEvent) => {
+          const dx = ev.clientX - startX;
+          if (Math.abs(dx) > 3) moved = true;
+          const deltaDays = Math.round(dx / dayWidth);
+          if (resizeMode === 'move') {
+            bar.style.left = `${origLeft + deltaDays * dayWidth}px`;
+          } else if (resizeMode === 'right') {
+            bar.style.width = `${Math.max(dayWidth, origWidth + deltaDays * dayWidth)}px`;
+          } else if (resizeMode === 'left') {
+            const clamped = Math.min(deltaDays * dayWidth, origWidth - dayWidth);
+            bar.style.left = `${origLeft + clamped}px`;
+            bar.style.width = `${origWidth - clamped}px`;
+          }
+        };
+
+        const onUp = async (ev: MouseEvent) => {
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+          if (!moved) {
+            loadSidePanel(bar.dataset.barKey!);
+            return;
+          }
+          const deltaDays = Math.round((ev.clientX - startX) / dayWidth);
+          if (deltaDays === 0) return;
+
+          let newStart = origStartDt;
+          let newEnd = origEndDt;
+          if (resizeMode === 'move') {
+            newStart = addDaysDate(origStartDt, deltaDays);
+            newEnd = addDaysDate(origEndDt, deltaDays);
+          } else if (resizeMode === 'right') {
+            newEnd = addDaysDate(origEndDt, deltaDays);
+            if (newEnd < newStart) newEnd = newStart;
+          } else if (resizeMode === 'left') {
+            newStart = addDaysDate(origStartDt, deltaDays);
+            if (newStart > newEnd) newStart = newEnd;
+          }
+
+          try {
+            await api(`/api/issues/${encodeURIComponent(bar.dataset.barKey!)}`, {
+              method: 'PATCH',
+              body: { start_date: formatYmd(newStart), due_date: formatYmd(newEnd) },
+            });
+            toast(`${bar.dataset.barKey} の日程を更新しました (${formatYmd(newStart)} 〜 ${formatYmd(newEnd)})`);
+            load();
+          } catch (err) {
+            toast((err as Error).message, 'error');
+            load();
+          }
+        };
+
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      };
+    });
+
+    if (sideIssueKey) loadSidePanel(sideIssueKey);
+  }
+
+  await load();
+}

@@ -1,0 +1,950 @@
+import { api, state, esc, toast, openModal, navigate, copyText, avatarHtml, formatDateTime, ICONS } from '../api.ts';
+import type { ApiData } from '../api.ts';
+
+export async function renderProjectSettings(
+  container: HTMLElement,
+  projectKey: string,
+  reloadMeta: (() => Promise<unknown>) | null | undefined,
+  initialTab = 'general'
+) {
+  let tab = initialTab || 'general';
+
+  const navItems = [
+    { id: 'general', label: '基本設定' },
+    { id: 'members', label: '参加ユーザー' },
+    { id: 'theme', label: 'テーマ' },
+    { id: 'types', label: '種別' },
+    { id: 'statuses', label: '状態' },
+    { id: 'categories', label: 'カテゴリー' },
+    { id: 'milestones', label: '発生バージョン/マイルストーン' },
+    { id: 'templates', label: '課題テンプレート' },
+    { id: 'custom', label: 'カスタム属性' },
+    { id: 'integrations', label: 'インテグレーション / Webhook' },
+    { id: 'migration', label: 'Backlog移行・出力' },
+  ];
+
+  async function load() {
+    const meta = await api(`/api/projects/${encodeURIComponent(projectKey)}`);
+    state.projectMeta = meta;
+    const allUsersRes = await api('/api/users');
+    const allUsers = allUsersRes.users || [];
+    const p = meta.project;
+
+    let bodyHtml = '';
+    if (tab === 'general') {
+      bodyHtml = `
+        <div class="flex justify-between items-start mb-3" style="flex-wrap:wrap;gap:10px;">
+          <div>
+            <h2 style="margin:0 0 4px;font-size:17px;">基本設定</h2>
+            <a href="/projects/${esc(projectKey)}" data-nav="/projects/${esc(projectKey)}" class="text-xs" style="display:inline-flex;align-items:center;gap:4px;">${ICONS.undo} プロジェクトホームに戻る</a>
+          </div>
+          <a href="/api/projects/${encodeURIComponent(projectKey)}/export/json" class="btn">プロジェクト設定・全データをエクスポート</a>
+        </div>
+
+        <form id="proj-general-form" style="max-width:640px;">
+          <div class="form-group">
+            <label class="form-label">プロジェクト名 <span style="color:#d9383a;">*</span></label>
+            <input class="form-control" name="name" value="${esc(p.name)}" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">プロジェクトキー <span style="color:#d9383a;">*</span></label>
+            <input class="form-control" disabled value="${esc(p.project_key)}" style="background:#f5f5f5;" />
+            <div class="text-xs text-muted mt-2">プロジェクトキーは課題番号（例: ${esc(p.project_key)}-1）とURLの一部になります。</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">プロジェクトの説明</label>
+            <textarea class="form-control" name="description" style="min-height:80px;">${esc(p.description || '')}</textarea>
+          </div>
+          <div class="form-group">
+            <label class="form-label">アイコンカラー</label>
+            <input type="color" name="icon_color" value="${esc(p.icon_color || '#4CAF93')}" style="width:54px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+          </div>
+
+          <hr style="border:none;border-top:1px solid #e5e5e5;margin:20px 0;" />
+
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
+              <input type="checkbox" name="chart_enabled" ${p.chart_enabled !== 0 ? 'checked' : ''} /> チャートを使用する（ガントチャート・バーンダウンチャート）
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
+              <input type="checkbox" name="subtasking_enabled" ${p.subtasking_enabled !== 0 ? 'checked' : ''} /> 親子課題を使用する
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
+              <input type="checkbox" name="wiki_enabled" ${p.wiki_enabled !== 0 ? 'checked' : ''} /> Wikiを使用する
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
+              <input type="checkbox" name="files_enabled" ${p.files_enabled !== 0 ? 'checked' : ''} /> ファイル共有を使用する（Cloudflare R2）
+            </label>
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;font-weight:600;">
+              <input type="checkbox" name="git_enabled" ${p.git_enabled !== 0 ? 'checked' : ''} /> Git（GitHub連携）を使用する
+            </label>
+          </div>
+
+          <div class="flex justify-between items-center mt-3" style="padding-top:16px;border-top:1px solid #e5e5e5;">
+            <button type="button" class="btn btn-danger btn-sm" id="del-project-btn">プロジェクトを削除</button>
+            <button type="submit" class="btn btn-primary" style="min-width:110px;">保存</button>
+          </div>
+        </form>
+      `;
+    } else if (tab === 'members') {
+      const memberIds = new Set(meta.members.map((m: ApiData) => m.id));
+      const candidates = allUsers.filter((u: ApiData) => !memberIds.has(u.id));
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">参加ユーザー (${meta.members.length}名)</h2>
+        ${
+          candidates.length
+            ? `<form id="add-member-form" class="flex gap-2 mb-3" style="max-width:600px;">
+                <select class="form-control" name="user_id" style="flex:1;">
+                  ${candidates.map((u: ApiData) => `<option value="${u.id}">${esc(u.name)} (${esc(u.email)})</option>`).join('')}
+                </select>
+                <select class="form-control" name="role" style="width:150px;">
+                  <option value="member">メンバー</option>
+                  <option value="admin">プロジェクト管理者</option>
+                  <option value="guest">ゲスト</option>
+                </select>
+                <button type="submit" class="btn btn-primary">追加</button>
+              </form>`
+            : '<p class="text-xs text-muted mb-3">スペース内の全ユーザーが参加済みです。新しいユーザーは「スペース設定 → ユーザー」から追加できます。</p>'
+        }
+        <table class="data-table" style="border:1px solid #e5e5e5;">
+          <thead><tr><th>ユーザー</th><th>メールアドレス</th><th>権限</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${meta.members
+              .map(
+                (m: ApiData) => `
+              <tr>
+                <td><div class="flex items-center gap-2">${avatarHtml(m.name, m.avatar_color, 'avatar-sm')} <strong>${esc(m.name)}</strong></div></td>
+                <td class="text-muted">${esc(m.email)}</td>
+                <td>${m.role === 'admin' ? '管理者' : m.role === 'guest' ? 'ゲスト' : 'メンバー'}</td>
+                <td><button type="button" class="btn btn-xs" data-rm-mem="${m.id}">外す</button></td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'theme') {
+      const currentTheme = p.theme || 'fresh-green';
+      bodyHtml = `
+        <h2 style="margin:0 0 6px;font-size:17px;">テーマ</h2>
+        <p class="text-sm text-muted mb-3">プロジェクトごとにサイドバーとアクセントカラーを選択できます（クリックで即座に反映されます）。</p>
+        <div class="theme-swatch-grid">
+          ${state.themes
+            .map(
+              (t) => `
+            <button type="button" class="theme-swatch-card ${currentTheme === t.id ? 'active' : ''}" data-pick-theme="${t.id}">
+              <div class="theme-swatch-preview">
+                <div style="width:36%;background:${t.sidebar};"></div>
+                <div style="flex:1;background:#f0f0f0;display:flex;flex-direction:column;">
+                  <div style="height:12px;background:#edf4f0;border-bottom:1px solid #d9d9d9;"></div>
+                  <div style="flex:1;padding:6px;"><div style="height:8px;width:65%;background:#fff;border:1px solid #dcdcdc;border-radius:2px;"></div></div>
+                </div>
+              </div>
+              <div style="font-weight:700;font-size:12px;color:#222;">${esc(t.name)}</div>
+              <div class="text-xs text-muted" style="display:inline-flex;align-items:center;gap:3px;">${currentTheme === t.id ? `${ICONS.check} 適用中` : t.id}</div>
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      `;
+    } else if (tab === 'types') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">種別の設定</h2>
+        <form id="add-type-form" class="flex gap-2 mb-3" style="max-width:440px;">
+          <input class="form-control" name="name" required placeholder="新しい種別名（例: 要件定義 / 改善）" />
+          <input type="color" name="color" value="#a1af2f" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <table class="data-table" style="max-width:560px;border:1px solid #e5e5e5;">
+          <thead><tr><th>種別</th><th>カラー</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${meta.issueTypes.map((t: ApiData) => `<tr><td><span class="pill pill-type" style="background:${esc(t.color)}">${esc(t.name)}</span></td><td class="text-xs text-muted"><code>${esc(t.color)}</code></td><td><button type="button" class="btn btn-xs" data-del-type="${t.id}">削除</button></td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'statuses') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">状態の設定</h2>
+        <form id="add-status-form" class="flex gap-2 mb-3 items-center" style="flex-wrap:wrap;max-width:600px;">
+          <input class="form-control" name="name" required placeholder="新しい状態名（例: ICEBOX / レビュー中）" style="flex:1;min-width:200px;" />
+          <input type="color" name="color" value="#393939" style="width:46px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+          <label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="is_closed" /> 完了扱い</label>
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <table class="data-table" style="max-width:580px;border:1px solid #e5e5e5;">
+          <thead><tr><th>状態</th><th>完了扱い</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${meta.statuses.map((s: ApiData) => `<tr><td><span class="pill pill-status" style="background:${esc(s.color)}">${esc(s.name)}</span></td><td>${s.is_closed ? 'はい' : '-'}</td><td><button type="button" class="btn btn-xs" data-del-status="${s.id}">削除</button></td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'categories') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">カテゴリーの設定</h2>
+        <form id="add-cat-form" class="flex gap-2 mb-3" style="max-width:420px;">
+          <input class="form-control" name="name" required placeholder="カテゴリー名（例: フロントエンド / API）" />
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <table class="data-table" style="max-width:520px;border:1px solid #e5e5e5;">
+          <thead><tr><th>カテゴリー名</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${meta.categories.map((c: ApiData) => `<tr><td>${esc(c.name)}</td><td><button type="button" class="btn btn-xs" data-del-cat="${c.id}">削除</button></td></tr>`).join('') || '<tr><td colspan="2" class="text-muted">未登録</td></tr>'}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'milestones') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">発生バージョン / マイルストーン</h2>
+        <form id="add-ms-form" class="flex gap-2 mb-3" style="flex-wrap:wrap;max-width:680px;">
+          <input class="form-control" name="name" required placeholder="マイルストーン名（例: v1.2 リリース）" style="flex:1;min-width:180px;" />
+          <input class="form-control" type="date" name="start_date" style="width:148px;" title="開始日" />
+          <input class="form-control" type="date" name="release_due_date" style="width:148px;" title="リリース予定日" />
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <table class="data-table" style="max-width:680px;border:1px solid #e5e5e5;">
+          <thead><tr><th>名前</th><th>開始日</th><th>リリース予定日</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${meta.milestones.map((m: ApiData) => `<tr><td><strong>${esc(m.name)}</strong></td><td>${esc(m.start_date || '-')}</td><td>${esc(m.release_due_date || '-')}</td><td><button type="button" class="btn btn-xs" data-del-ms="${m.id}">削除</button></td></tr>`).join('') || '<tr><td colspan="4" class="text-muted">未登録</td></tr>'}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'templates') {
+      const tpls = meta.templates || [];
+      bodyHtml = `
+        <h2 style="margin:0 0 8px;font-size:17px;">課題テンプレート (${tpls.length}件)</h2>
+        <p class="text-sm text-muted mb-3">課題追加時に1クリックで件名・詳細本文・優先度・担当者を自動入力できるテンプレートを管理します。</p>
+        <form id="add-template-form" class="card card-body mb-3" style="max-width:680px;">
+          <div class="flex gap-2 mb-2" style="flex-wrap:wrap;">
+            <input class="form-control" name="name" required placeholder="テンプレート名（例: バグ報告 / リリース手順）" style="flex:1;min-width:200px;" />
+            <select class="form-control" name="issue_type_id" style="width:150px;">
+              <option value="">種別（指定なし）</option>
+              ${meta.issueTypes.map((t: ApiData) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}
+            </select>
+            <select class="form-control" name="default_priority_id" style="width:110px;">
+              ${state.priorities.map((pr) => `<option value="${pr.id}" ${pr.id === 3 ? 'selected' : ''}>優先度: ${esc(pr.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group mb-2">
+            <input class="form-control" name="summary_template" placeholder="件名テンプレート（例: [Bug] 〇〇画面でエラーが発生する）" />
+          </div>
+          <div class="form-group mb-2">
+            <textarea class="form-control" name="description_template" style="min-height:110px;" placeholder="詳細本文テンプレート（Markdown対応）"></textarea>
+          </div>
+          <button type="submit" class="btn btn-primary btn-sm">テンプレートを追加</button>
+        </form>
+        <table class="data-table" style="max-width:740px;border:1px solid #e5e5e5;">
+          <thead><tr><th>テンプレート名</th><th>件名テンプレート</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${
+              tpls.length
+                ? tpls
+                    .map(
+                      (t: ApiData) => `<tr>
+                    <td><strong>${esc(t.name)}</strong></td>
+                    <td class="text-xs text-muted">${esc(t.summary_template || '-')}</td>
+                    <td><button type="button" class="btn btn-xs" data-del-tpl="${t.id}">削除</button></td>
+                  </tr>`
+                    )
+                    .join('')
+                : '<tr><td colspan="3" class="text-muted">テンプレートはまだ登録されていません</td></tr>'
+            }
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'custom') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">カスタム属性</h2>
+        <form id="add-cf-form" class="flex gap-2 mb-3" style="flex-wrap:wrap;max-width:600px;">
+          <input class="form-control" name="name" required placeholder="属性名（例: 環境 / 顧客名）" style="flex:1;" />
+          <select class="form-control" name="field_type" style="width:140px;">
+            <option value="text">文字列</option>
+            <option value="textarea">文章</option>
+            <option value="number">数値</option>
+            <option value="date">日付</option>
+          </select>
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <table class="data-table" style="max-width:600px;border:1px solid #e5e5e5;">
+          <thead><tr><th>属性名</th><th>タイプ</th><th style="width:86px;">操作</th></tr></thead>
+          <tbody>
+            ${(meta.customFields || []).map((cf: ApiData) => `<tr><td><strong>${esc(cf.name)}</strong></td><td>${esc(cf.field_type)}</td><td><button type="button" class="btn btn-xs" data-del-cf="${cf.id}">削除</button></td></tr>`).join('') || '<tr><td colspan="3" class="text-muted">カスタム属性は未登録です</td></tr>'}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'integrations') {
+      const whRes = await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`);
+      const webhooks = whRes.webhooks || [];
+      const eventOptions = [
+        ['issue.created', '課題の追加'],
+        ['issue.updated', '課題の更新'],
+        ['issue.commented', '課題コメント'],
+        ['issue.deleted', '課題の削除'],
+        ['wiki.created', 'Wiki追加'],
+        ['wiki.updated', 'Wiki更新'],
+        ['file.uploaded', 'ファイル共有追加'],
+      ];
+      bodyHtml = `
+        <h2 style="margin:0 0 12px;font-size:17px;">インテグレーション &amp; 送信 Webhook</h2>
+
+        <!-- Outbound Webhooks (Slack / Discord / Generic JSON) -->
+        <div class="card mb-3" style="max-width:820px;">
+          <div class="card-header">
+            <span style="display:inline-flex;align-items:center;gap:6px;">${ICONS.webhook} 送信 Webhook（Slack / Discord / 汎用 JSON）</span>
+            <span class="text-xs text-muted">${webhooks.length}件登録済み</span>
+          </div>
+          <div class="card-body">
+            <p class="text-xs text-muted" style="margin-top:0;">課題の追加・更新・コメント・Wiki更新・ファイル追加時に、Slack / Discord / 任意のHTTPSエンドポイントへ自動POST通知します（HMAC-SHA256 署名対応）。</p>
+            <form id="add-webhook-form" style="padding:12px;background:#fafafa;border:1px solid #e5e5e5;border-radius:4px;margin-bottom:14px;">
+              <div class="flex gap-2 mb-2" style="flex-wrap:wrap;">
+                <input class="form-control" name="name" required placeholder="Webhook名（例: Slack #dev通知）" style="flex:1;min-width:180px;" />
+                <select class="form-control" name="payload_format" style="width:170px;">
+                  <option value="slack">Slack Incoming Webhook</option>
+                  <option value="discord">Discord Webhook</option>
+                  <option value="json">汎用 JSON</option>
+                </select>
+              </div>
+              <div class="flex gap-2 mb-2" style="flex-wrap:wrap;">
+                <input class="form-control" name="url" type="url" required placeholder="https://hooks.slack.com/services/... または https://..." style="flex:2;min-width:240px;" />
+                <input class="form-control" name="secret" placeholder="署名シークレット（任意）" style="flex:1;min-width:150px;" />
+              </div>
+              <div class="flex gap-3 mb-2" style="flex-wrap:wrap;">
+                ${eventOptions
+                  .map(
+                    ([ev, lbl]) =>
+                      `<label class="text-xs flex items-center gap-1" style="cursor:pointer;"><input type="checkbox" name="events" value="${ev}" checked /> ${esc(lbl)}</label>`
+                  )
+                  .join('')}
+              </div>
+              <button type="submit" class="btn btn-primary btn-sm">${ICONS.plus} Webhookを追加</button>
+            </form>
+
+            ${
+              webhooks.length
+                ? `<table class="data-table" style="border:1px solid #e5e5e5;">
+                    <thead><tr><th>名前 / URL</th><th style="width:82px;">形式</th><th style="width:110px;">最終送信</th><th style="width:200px;">操作</th></tr></thead>
+                    <tbody>
+                      ${webhooks
+                        .map(
+                          (w: ApiData) => `
+                        <tr>
+                          <td>
+                            <div style="font-weight:700;">${esc(w.name)} ${w.active ? '' : '<span class="text-xs text-muted">(停止中)</span>'}</div>
+                            <div class="text-xs text-muted" style="word-break:break-all;">${esc(w.url)}</div>
+                          </td>
+                          <td><code>${esc(w.payload_format)}</code></td>
+                          <td class="text-xs">
+                            ${
+                              w.last_status
+                                ? `<span style="color:${w.last_status >= 200 && w.last_status < 300 ? '#00836b' : '#d9383a'};font-weight:700;">HTTP ${w.last_status}</span>`
+                                : '<span class="text-muted">未送信</span>'
+                            }
+                          </td>
+                          <td>
+                            <div class="flex gap-1" style="flex-wrap:wrap;">
+                              <button type="button" class="btn btn-xs" data-test-wh="${w.id}">${ICONS.send} テスト</button>
+                              <button type="button" class="btn btn-xs" data-log-wh="${w.id}">履歴</button>
+                              <button type="button" class="btn btn-xs" data-toggle-wh="${w.id}" data-wh-active="${w.active ? '1' : '0'}">${w.active ? '停止' : '再開'}</button>
+                              <button type="button" class="btn btn-xs" data-del-wh="${w.id}" style="color:#d9383a;">削除</button>
+                            </div>
+                          </td>
+                        </tr>
+                      `
+                        )
+                        .join('')}
+                    </tbody>
+                  </table>`
+                : '<div class="text-xs text-muted">送信 Webhook はまだ登録されていません。</div>'
+            }
+          </div>
+        </div>
+
+        <!-- GitHub Integration -->
+        <div class="card card-body mb-3" style="max-width:820px;">
+          <div class="flex justify-between items-center mb-2">
+            <strong>連携済み GitHub リポジトリ (${(meta.githubRepos || []).length}件)</strong>
+            <a href="/projects/${esc(projectKey)}/git" data-nav="/projects/${esc(projectKey)}/git" class="btn btn-primary btn-sm">Git画面でリポジトリを管理</a>
+          </div>
+          ${
+            (meta.githubRepos || []).length
+              ? meta.githubRepos
+                  .map(
+                    (r: ApiData) =>
+                      `<div style="padding:7px 0;border-top:1px solid #ececec;"><strong>${esc(r.owner)}/${esc(r.repo)}</strong> <span class="text-xs text-muted">(branch: ${esc(r.default_branch)})</span></div>`
+                  )
+                  .join('')
+              : '<div class="text-xs text-muted">まだリポジトリが連携されていません。</div>'
+          }
+          <div class="auth-hint mt-2">
+            <strong>GitHub 受信 Webhook URL:</strong> <code>${esc(location.origin)}/api/webhooks/github</code>
+          </div>
+        </div>
+
+        <!-- Inbound Email-to-Issue -->
+        <div class="card card-body" style="max-width:820px;">
+          <div style="font-weight:700;margin-bottom:6px;display:flex;align-items:center;gap:6px;">${ICONS.mail} メール受信による課題起票（Cloudflare Email Routing）</div>
+          <p class="text-xs text-muted" style="margin:0;">Cloudflare Email Routing で <code>${esc(projectKey.toLowerCase())}@your-domain</code> を本 Worker にルーティングすると、受信メールから自動でこのプロジェクトに課題を登録します（件名に <code>[${esc(projectKey)}-12]</code> を含めると該当課題へコメント追記）。</p>
+        </div>
+      `;
+    } else if (tab === 'migration') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">Backlogからのデータ移行・エクスポート</h2>
+        <div class="flex" style="flex-direction:column;gap:16px;max-width:780px;">
+          <div class="card">
+            <div class="card-header"><span>1. 同梱 Chrome拡張機能「Tasklog Backlog Exporter」で移行（推奨）</span></div>
+            <div class="card-body">
+              <p class="text-sm text-muted" style="margin-top:0;">リポジトリ内の <code>chrome-extension/</code> をChromeに読み込むと、ログイン中のBacklog画面から<strong>1クリックで全プロジェクト・全課題・全コメント・全Wikiをエクスポート＆Tasklogへ直接送信</strong>できます。</p>
+              <div class="flex gap-2 items-center" style="flex-wrap:wrap;">
+                <a href="/space-settings?tab=api" data-nav="/space-settings?tab=api" class="btn btn-sm">${ICONS.key} 連携用 Tasklog APIキーを確認</a>
+                <label class="btn btn-primary btn-sm" style="cursor:pointer;">
+                  ${ICONS.download} エクスポートJSONを取り込む（単体 / 複数プロジェクト対応）
+                  <input type="file" id="mig-json-file" accept=".json" style="display:none;" />
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><span>2. Backlog API v2 から直接インポート</span></div>
+            <div class="card-body">
+              <p class="text-sm text-muted" style="margin-top:0;">BacklogのドメインとAPIキーを入力するだけで、プロジェクト設定・種別・状態・カテゴリー・マイルストーン・課題・Wikiを一括移行します。</p>
+              <form id="mig-api-form">
+                <div class="flex gap-2 mb-2" style="flex-wrap:wrap;">
+                  <input class="form-control" name="domain" placeholder="example.backlog.com" style="max-width:220px;" required />
+                  <input class="form-control" name="apiKey" type="password" placeholder="Backlog APIキー" style="max-width:240px;" required />
+                  <input class="form-control" name="projectKey" placeholder="プロジェクトキー (例: PROJ)" style="max-width:190px;" required />
+                </div>
+                <button type="submit" class="btn btn-primary btn-sm">Backlog APIから新プロジェクトとして移行開始</button>
+              </form>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><span>3. CSVインポート / プロジェクトJSONバックアップ</span></div>
+            <div class="card-body flex gap-3 items-center" style="flex-wrap:wrap;">
+              <label class="btn btn-sm" style="cursor:pointer;">
+                ${ICONS.file} Backlog CSVを取り込む（このプロジェクトに追加）
+                <input type="file" id="mig-csv-file" accept=".csv" style="display:none;" />
+              </label>
+              <a class="btn btn-sm" href="/api/projects/${encodeURIComponent(projectKey)}/export/json">${ICONS.upload} このプロジェクトをJSONエクスポート</a>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="settings-2pane">
+        <aside class="settings-nav-pane">
+          <div class="settings-nav-group-title">${ICONS.settings} プロジェクト設定</div>
+          ${navItems
+            .map(
+              (n) =>
+                `<button type="button" class="settings-nav-item ${tab === n.id ? 'active' : ''}" data-stab="${n.id}">${esc(n.label)}</button>`
+            )
+            .join('')}
+        </aside>
+        <div class="settings-content-pane">${bodyHtml}</div>
+      </div>
+    `;
+
+    container.querySelectorAll<HTMLElement>('[data-stab]').forEach((b) => {
+      b.onclick = () => {
+        tab = b.dataset.stab!;
+        load();
+      };
+    });
+
+    // General form
+    const genForm = container.querySelector<HTMLFormElement>('#proj-general-form');
+    if (genForm) {
+      genForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const fd = new FormData(genForm);
+        const body: Record<string, unknown> = Object.fromEntries(fd.entries());
+        body.chart_enabled = !!genForm.chart_enabled.checked;
+        body.subtasking_enabled = !!genForm.subtasking_enabled.checked;
+        body.wiki_enabled = !!genForm.wiki_enabled.checked;
+        body.files_enabled = !!genForm.files_enabled.checked;
+        body.git_enabled = !!genForm.git_enabled.checked;
+        await api(`/api/projects/${encodeURIComponent(projectKey)}`, { method: 'PATCH', body });
+        toast('プロジェクト設定を保存しました');
+        if (reloadMeta) await reloadMeta();
+        load();
+      };
+      container.querySelector<HTMLElement>('#del-project-btn')!.onclick = async () => {
+        if (!confirm(`プロジェクト ${projectKey} と全データを完全に削除しますか？`)) return;
+        await api(`/api/projects/${encodeURIComponent(projectKey)}`, { method: 'DELETE' });
+        toast('プロジェクトを削除しました');
+        navigate('/');
+      };
+    }
+
+    // Theme picker (instant save + live CSS update!)
+    container.querySelectorAll<HTMLElement>('[data-pick-theme]').forEach((btn) => {
+      btn.onclick = async () => {
+        const theme = btn.dataset.pickTheme!;
+        await api(`/api/projects/${encodeURIComponent(projectKey)}`, { method: 'PATCH', body: { theme } });
+        const shell = document.querySelector('.app-shell');
+        if (shell) shell.setAttribute('data-project-theme', theme);
+        toast(`テーマを「${state.themes.find((t) => t.id === theme)?.name || theme}」に変更しました`);
+        if (reloadMeta) await reloadMeta();
+        load();
+      };
+    });
+
+    const bindPost = (sel: string, path: string) => {
+      const f = container.querySelector<HTMLFormElement>(sel);
+      if (!f) return;
+      f.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const body: Record<string, unknown> = Object.fromEntries(new FormData(f).entries());
+        if (f.is_closed) body.is_closed = f.is_closed.checked;
+        try {
+          await api(path, { method: 'POST', body });
+          toast('追加しました');
+          if (reloadMeta) await reloadMeta();
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    };
+
+    bindPost('#add-member-form', `/api/projects/${encodeURIComponent(projectKey)}/members`);
+    bindPost('#add-type-form', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
+    bindPost('#add-status-form', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
+    bindPost('#add-cat-form', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
+    bindPost('#add-ms-form', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
+    bindPost('#add-cf-form', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
+    bindPost('#add-template-form', `/api/projects/${encodeURIComponent(projectKey)}/templates`);
+
+    // Outbound Webhook bindings
+    const whForm = container.querySelector<HTMLFormElement>('#add-webhook-form');
+    if (whForm) {
+      whForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const fd = new FormData(whForm);
+        const events = fd.getAll('events');
+        const body: Record<string, unknown> = Object.fromEntries(fd.entries());
+        body.events = events;
+        try {
+          await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks`, { method: 'POST', body });
+          toast('Webhookを追加しました');
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+    container.querySelectorAll<HTMLElement>('[data-test-wh]').forEach((b) => {
+      b.onclick = async () => {
+        toast('テスト送信を実行中...');
+        try {
+          const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks/${b.dataset.testWh}/test`, { method: 'POST' });
+          const d = res.delivery;
+          toast(
+            d.ok ? `送信成功: HTTP ${d.status_code} (${d.duration_ms}ms)` : `送信失敗: HTTP ${d.status_code} ${d.response_excerpt || ''}`,
+            d.ok ? 'success' : 'error'
+          );
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    });
+    container.querySelectorAll<HTMLElement>('[data-toggle-wh]').forEach((b) => {
+      b.onclick = async () => {
+        const nextActive = b.dataset.whActive !== '1';
+        await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks/${b.dataset.toggleWh}`, {
+          method: 'PATCH',
+          body: { active: nextActive },
+        });
+        toast(nextActive ? 'Webhookを有効化しました' : 'Webhookを停止しました');
+        load();
+      };
+    });
+    container.querySelectorAll<HTMLElement>('[data-log-wh]').forEach((b) => {
+      b.onclick = async () => {
+        const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/webhooks/${b.dataset.logWh}/deliveries`);
+        const list = res.deliveries || [];
+        openModal(
+          'Webhook 送信履歴（直近20件）',
+          list.length
+            ? `<table class="data-table"><thead><tr><th>日時</th><th>イベント</th><th>結果</th><th>応答時間</th></tr></thead><tbody>${list
+                .map(
+                  (d: ApiData) =>
+                    `<tr><td class="text-xs">${esc(formatDateTime(d.created_at))}</td><td><code>${esc(d.event)}</code></td><td style="color:${d.ok ? '#00836b' : '#d9383a'};font-weight:700;">HTTP ${d.status_code}</td><td class="text-xs">${d.duration_ms}ms</td></tr>`
+                )
+                .join('')}</tbody></table>`
+            : '<div class="empty-state">送信履歴はまだありません</div>'
+        );
+      };
+    });
+
+    const bindDel = (attr: string, pathPrefix: string) => {
+      container.querySelectorAll<HTMLElement>(`[data-${attr}]`).forEach((btn) => {
+        btn.onclick = async () => {
+          if (!confirm('削除しますか？')) return;
+          await api(`${pathPrefix}/${btn.getAttribute(`data-${attr}`)}`, { method: 'DELETE' });
+          toast('削除しました');
+          if (reloadMeta) await reloadMeta();
+          load();
+        };
+      });
+    };
+    bindDel('rm-mem', `/api/projects/${encodeURIComponent(projectKey)}/members`);
+    bindDel('del-type', `/api/projects/${encodeURIComponent(projectKey)}/issue-types`);
+    bindDel('del-status', `/api/projects/${encodeURIComponent(projectKey)}/statuses`);
+    bindDel('del-cat', `/api/projects/${encodeURIComponent(projectKey)}/categories`);
+    bindDel('del-ms', `/api/projects/${encodeURIComponent(projectKey)}/milestones`);
+    bindDel('del-cf', `/api/projects/${encodeURIComponent(projectKey)}/custom-fields`);
+    bindDel('del-tpl', `/api/projects/${encodeURIComponent(projectKey)}/templates`);
+    bindDel('del-wh', `/api/projects/${encodeURIComponent(projectKey)}/webhooks`);
+
+    // Migration handlers
+    const migApiForm = container.querySelector<HTMLFormElement>('#mig-api-form');
+    if (migApiForm) {
+      migApiForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const body: Record<string, unknown> = Object.fromEntries(new FormData(migApiForm).entries());
+        try {
+          toast('Backlog APIから移行を実行中...');
+          const res = await api('/api/migration/backlog-api/import', { method: 'POST', body });
+          toast(`移行完了: ${res.project.project_key} (課題 ${res.counts.issues}件 / Wiki ${res.counts.wikis}件)`);
+          navigate(`/projects/${res.project.project_key}`);
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+
+    const jsonInput = container.querySelector<HTMLInputElement>('#mig-json-file');
+    if (jsonInput) {
+      jsonInput.onchange = async (e: Event) => {
+        const file = (e.target as HTMLInputElement).files?.[0];
+        if (!file) return;
+        try {
+          const parsed = JSON.parse(await file.text());
+          const res = await api('/api/migration/json/import', { method: 'POST', body: parsed });
+          if (res.multiProject) {
+            toast(`${res.projects.length}プロジェクトを一括インポートしました！`);
+            navigate('/');
+          } else {
+            toast(`インポート完了: ${res.project.project_key} (課題 ${res.counts.issues}件 / コメント ${res.counts.comments}件)`);
+            navigate(`/projects/${res.project.project_key}`);
+          }
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+
+    const csvInput = container.querySelector<HTMLInputElement>('#mig-csv-file');
+    if (csvInput) {
+      csvInput.onchange = async (e: Event) => {
+        const file = (e.target as HTMLInputElement).files?.[0];
+        if (!file) return;
+        try {
+          const csv = await file.text();
+          const res = await api(`/api/projects/${encodeURIComponent(projectKey)}/import/csv`, { method: 'POST', body: { csv } });
+          toast(`CSVから ${res.imported} 件の課題を取り込みました`);
+          navigate(`/projects/${projectKey}/issues`);
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+  }
+
+  await load();
+}
+
+export async function renderSpaceSettings(container: HTMLElement, initialTab = 'space') {
+  let tab = initialTab || 'space';
+
+  async function load() {
+    const [me, usersRes, usage, teamsRes, projsRes] = await Promise.all([
+      api('/api/bootstrap'),
+      api('/api/users'),
+      api('/api/space/usage'),
+      api('/api/teams').catch(() => ({ teams: [] })),
+      api('/api/projects'),
+    ]);
+    state.space = me.space;
+    state.user = me.user;
+    const users = usersRes.users || [];
+    const teams = teamsRes.teams || [];
+    const projects = projsRes.projects || [];
+
+    let bodyHtml = '';
+    if (tab === 'space') {
+      bodyHtml = `
+        <h2 style="margin:0 0 12px;font-size:17px;">スペースの編集</h2>
+        <div class="mb-3">
+          <a href="/org" data-nav="/org" class="btn btn-sm" style="color:#00836b;">組織の管理はこちらから</a>
+        </div>
+        <form id="space-form" style="max-width:520px;">
+          <div class="form-group">
+            <label class="form-label">スペース名</label>
+            <input class="form-control" name="space_name" value="${esc(state.space?.space_name || '')}" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label">デフォルトテーマ</label>
+            <select class="form-control" name="theme">
+              ${state.themes.map((t) => `<option value="${t.id}" ${state.space?.theme === t.id ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="form-group">
+            <label class="form-label">スペース共通 GitHub Personal Access Token（任意）</label>
+            <input class="form-control" type="password" name="github_default_token" placeholder="ghp_... (空欄なら既存維持)" />
+          </div>
+          <div class="form-group">
+            <label class="flex items-center gap-2" style="cursor:pointer;">
+              <input type="checkbox" name="allow_signup" ${state.space?.allow_signup ? 'checked' : ''} /> 新規ユーザーのセルフ登録を許可する
+            </label>
+          </div>
+          <button type="submit" class="btn btn-primary" style="min-width:110px;">保存</button>
+        </form>
+      `;
+    } else if (tab === 'usage') {
+      const mb = (usage.storageBytes / (1024 * 1024)).toFixed(2);
+      const pct = Math.min(100, (usage.storageBytes / usage.storageQuotaBytes) * 100).toFixed(2);
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">容量使用状況（Cloudflare D1 & R2）</h2>
+        <div style="max-width:680px;">
+          <div class="card card-body mb-3">
+            <div class="flex justify-between mb-2">
+              <strong>Cloudflare R2 ファイルストレージ</strong>
+              <span><strong>${mb} MB</strong> / 10 GB（無料枠）</span>
+            </div>
+            <div style="height:10px;background:#e5e5e5;border-radius:5px;overflow:hidden;">
+              <div style="height:100%;width:${Math.max(1, Number(pct))}%;background:#4caf93;"></div>
+            </div>
+          </div>
+          <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:12px;">
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">プロジェクト</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.projects}</div></div>
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">総課題数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.issues}</div></div>
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">コメント数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.comments}</div></div>
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">Wiki / ドキュメント</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.wikis} / ${usage.documents}</div></div>
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">ユーザー数</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.users}</div></div>
+            <div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">添付・共有ファイル</div><div style="font-size:24px;font-weight:700;color:#00836b;">${usage.files}</div></div>
+          </div>
+          <div class="auth-hint mt-3">
+            <strong>運用コスト目安:</strong> Cloudflare Workers Paid プラン（月額 $5）で、1,000万リクエスト/月・D1 250億行読取/月・R2 10GB（転送料 $0）が利用でき、ユーザー数・プロジェクト数無制限で運用可能です。
+          </div>
+        </div>
+      `;
+    } else if (tab === 'users') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">ユーザー管理 (${users.length}名)</h2>
+        ${
+          state.user?.role === 'admin'
+            ? `<form id="create-user-form" class="card card-body mb-3" style="max-width:740px;">
+                <div style="font-weight:700;font-size:13px;margin-bottom:10px;">新しいユーザーを追加</div>
+                <div class="flex gap-2" style="flex-wrap:wrap;">
+                  <input class="form-control" name="name" required placeholder="氏名" style="width:150px;" />
+                  <input class="form-control" name="email" type="email" required placeholder="メールアドレス" style="width:200px;" />
+                  <input class="form-control" name="password" type="password" required placeholder="初期パスワード(6文字〜)" style="width:165px;" />
+                  <select class="form-control" name="role" style="width:110px;">
+                    <option value="member">メンバー</option>
+                    <option value="admin">管理者</option>
+                    <option value="guest">ゲスト</option>
+                  </select>
+                  <button type="submit" class="btn btn-primary">追加</button>
+                </div>
+              </form>`
+            : ''
+        }
+        <table class="data-table" style="max-width:740px;border:1px solid #e5e5e5;">
+          <thead><tr><th>氏名</th><th>ユーザーID</th><th>メール</th><th>権限</th></tr></thead>
+          <tbody>
+            ${users.map((u: ApiData) => `<tr><td><div class="flex items-center gap-2">${avatarHtml(u.name, u.avatar_color, 'avatar-sm')} <strong>${esc(u.name)}</strong></div></td><td><code>@${esc(u.user_id)}</code></td><td class="text-muted">${esc(u.email)}</td><td>${esc(u.role)}</td></tr>`).join('')}
+          </tbody>
+        </table>
+      `;
+    } else if (tab === 'teams') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">チーム管理 (${teams.length})</h2>
+        <form id="create-team-form" class="flex gap-2 mb-3" style="max-width:520px;">
+          <input class="form-control" name="name" required placeholder="新しいチーム名（例: フロントエンドチーム）" />
+          <button type="submit" class="btn btn-primary">追加</button>
+        </form>
+        <div style="max-width:640px;display:flex;flex-direction:column;gap:10px;">
+          ${
+            teams.length
+              ? teams
+                  .map(
+                    (t: ApiData) => `
+                  <div class="card card-body flex justify-between items-center">
+                    <div>
+                      <strong>${esc(t.name)}</strong>
+                      <div class="text-xs text-muted mt-2">${(t.members || []).map((m: ApiData) => esc(m.name)).join(', ') || 'メンバー未設定'}</div>
+                    </div>
+                    <button type="button" class="btn btn-xs" data-del-team="${t.id}">削除</button>
+                  </div>
+                `
+                  )
+                  .join('')
+              : '<div class="text-sm text-muted">チームはまだ作成されていません</div>'
+          }
+        </div>
+      `;
+    } else if (tab === 'api') {
+      bodyHtml = `
+        <h2 style="margin:0 0 10px;font-size:17px;">個人設定・APIキー</h2>
+        <div class="card card-body mb-3" style="max-width:620px;">
+          <div style="font-weight:700;margin-bottom:8px;display:flex;align-items:center;gap:6px;">${ICONS.mail} メール通知設定</div>
+          <label class="flex items-center gap-2" style="cursor:pointer;">
+            <input type="checkbox" id="my-email-notif-chk" ${state.user?.email_notifications !== 0 ? 'checked' : ''} />
+            <span>担当割当・@メンション・コメント時にメール通知を受け取る</span>
+          </label>
+        </div>
+        <p class="text-sm text-muted mb-3">このAPIキーを使うと、<strong>Tasklog Chrome拡張機能</strong>やCLIからBacklogデータを直接Tasklogへ移行したり、REST APIを利用できます。</p>
+        <div class="card card-body" style="max-width:620px;">
+          <label class="form-label">あなたの Tasklog APIキー</label>
+          <div class="flex gap-2">
+            <input class="form-control" id="my-api-key-in" readonly value="${esc(state.user?.api_key || '')}" onclick="this.select()" style="font-family:ui-monospace,Menlo,monospace;" />
+            <button type="button" class="btn btn-primary" id="copy-my-apikey">コピー</button>
+          </div>
+          <div class="text-xs text-muted mt-2">エンドポイントURL: <code>${esc(location.origin)}</code></div>
+        </div>
+      `;
+    } else if (tab === 'projects') {
+      bodyHtml = `
+        <h2 style="margin:0 0 14px;font-size:17px;">プロジェクト一覧 (${projects.length})</h2>
+        <table class="data-table" style="max-width:740px;border:1px solid #e5e5e5;">
+          <thead><tr><th>プロジェクト</th><th>キー</th><th>テーマ</th><th>操作</th></tr></thead>
+          <tbody>
+            ${projects
+              .map(
+                (p: ApiData) => `
+              <tr>
+                <td><a href="/projects/${esc(p.project_key)}" data-nav="/projects/${esc(p.project_key)}" style="font-weight:700;">${esc(p.name)}</a></td>
+                <td><code>${esc(p.project_key)}</code></td>
+                <td class="text-xs text-muted">${esc(p.theme || 'fresh-green')}</td>
+                <td><a href="/projects/${esc(p.project_key)}/settings" data-nav="/projects/${esc(p.project_key)}/settings" class="btn btn-xs">設定</a></td>
+              </tr>
+            `
+              )
+              .join('')}
+          </tbody>
+        </table>
+      `;
+    }
+
+    container.innerHTML = `
+      <div class="settings-2pane">
+        <aside class="settings-nav-pane">
+          <div class="settings-nav-group-title">${ICONS.settings} 全体設定</div>
+          <button type="button" class="settings-nav-item ${tab === 'space' ? 'active' : ''}" data-sp-tab="space">スペース</button>
+          <button type="button" class="settings-nav-item ${tab === 'usage' ? 'active' : ''}" data-sp-tab="usage">容量使用状況</button>
+
+          <div class="settings-nav-group-title">${ICONS.me} ユーザー設定</div>
+          <button type="button" class="settings-nav-item ${tab === 'users' ? 'active' : ''}" data-sp-tab="users">ユーザー</button>
+          <button type="button" class="settings-nav-item ${tab === 'teams' ? 'active' : ''}" data-sp-tab="teams">チーム</button>
+
+          <div class="settings-nav-group-title">${ICONS.key} 個人設定</div>
+          <button type="button" class="settings-nav-item ${tab === 'api' ? 'active' : ''}" data-sp-tab="api">APIの設定</button>
+
+          <div class="settings-nav-group-title">${ICONS.files} プロジェクト設定</div>
+          <button type="button" class="settings-nav-item ${tab === 'projects' ? 'active' : ''}" data-sp-tab="projects">プロジェクト</button>
+        </aside>
+        <div class="settings-content-pane">${bodyHtml}</div>
+      </div>
+    `;
+
+    container.querySelectorAll<HTMLElement>('[data-sp-tab]').forEach((b) => {
+      b.onclick = () => {
+        tab = b.dataset.spTab!;
+        load();
+      };
+    });
+
+    const spaceForm = container.querySelector<HTMLFormElement>('#space-form');
+    if (spaceForm) {
+      spaceForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const body: Record<string, unknown> = Object.fromEntries(new FormData(spaceForm).entries());
+        body.allow_signup = spaceForm.allow_signup.checked;
+        if (!body.github_default_token) delete body.github_default_token;
+        try {
+          const res = await api('/api/space', { method: 'PATCH', body });
+          state.space = res.space;
+          document.body.setAttribute('data-theme', res.space.theme);
+          toast('スペース設定を保存しました');
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+
+    const userForm = container.querySelector<HTMLFormElement>('#create-user-form');
+    if (userForm) {
+      userForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const body: Record<string, unknown> = Object.fromEntries(new FormData(userForm).entries());
+        try {
+          await api('/api/users', { method: 'POST', body });
+          toast('ユーザーを追加しました');
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+
+    const teamForm = container.querySelector<HTMLFormElement>('#create-team-form');
+    if (teamForm) {
+      teamForm.onsubmit = async (e: SubmitEvent) => {
+        e.preventDefault();
+        const body: Record<string, unknown> = Object.fromEntries(new FormData(teamForm).entries());
+        try {
+          await api('/api/teams', { method: 'POST', body });
+          toast('チームを作成しました');
+          load();
+        } catch (err) {
+          toast((err as Error).message, 'error');
+        }
+      };
+    }
+    container.querySelectorAll<HTMLElement>('[data-del-team]').forEach((b) => {
+      b.onclick = async () => {
+        if (!confirm('チームを削除しますか？')) return;
+        await api(`/api/teams/${b.dataset.delTeam}`, { method: 'DELETE' });
+        toast('削除しました');
+        load();
+      };
+    });
+
+    const copyApi = container.querySelector<HTMLElement>('#copy-my-apikey');
+    if (copyApi) {
+      copyApi.onclick = () => {
+        copyText(state.user?.api_key || '');
+        toast('APIキーをコピーしました');
+      };
+    }
+    const emailNotifChk = container.querySelector<HTMLInputElement>('#my-email-notif-chk');
+    if (emailNotifChk) {
+      emailNotifChk.onchange = async () => {
+        const res = await api('/api/users/me', {
+          method: 'PATCH',
+          body: { email_notifications: emailNotifChk.checked },
+        });
+        state.user = res.user;
+        toast(emailNotifChk.checked ? 'メール通知を有効にしました' : 'メール通知を無効にしました');
+      };
+    }
+  }
+
+  await load();
+}

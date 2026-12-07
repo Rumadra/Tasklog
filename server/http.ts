@@ -1,0 +1,92 @@
+import type { RequestBody } from './types.ts';
+
+export function json(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...extraHeaders,
+    },
+  });
+}
+
+export function error(message: string, status = 400, code = 'ERROR'): Response {
+  return json({ error: { code, message } }, status);
+}
+
+export async function parseBody(request: Request): Promise<RequestBody> {
+  const ct = request.headers.get('Content-Type') || '';
+  if (ct.includes('application/json')) {
+    try {
+      return await request.json<RequestBody>();
+    } catch {
+      return {};
+    }
+  }
+  if (ct.includes('application/x-www-form-urlencoded')) {
+    const fd = await request.formData();
+    return Object.fromEntries(fd.entries());
+  }
+  return {};
+}
+
+export function parseCookies(request: Request): Record<string, string> {
+  const header = request.headers.get('Cookie') || '';
+  const map: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) map[k] = decodeURIComponent(v);
+  }
+  return map;
+}
+
+export function nowSql(): string {
+  return new Date().toISOString().replace('T', ' ').slice(0, 19);
+}
+
+export function extractIssueKeys(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const matches = text.match(/\b([A-Z][A-Z0-9_]{1,19}-\d+)\b/g) || [];
+  return [...new Set(matches)];
+}
+
+export function extractMentions(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const matches: string[] = [];
+  const re = /(?:^|[\s(])@([a-zA-Z0-9_.-]{2,32})/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) {
+    matches.push(m[1]);
+  }
+  return [...new Set(matches)];
+}
+
+export function csvEscape(val: unknown): string {
+  const s = val == null ? '' : String(val);
+  if (/[",\r\n]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export function sanitizeProjectKey(raw: unknown): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, '')
+    .slice(0, 20);
+}
+
+/** Parsed JSON columns are untyped; callers check the shape they need. */
+export function safeJsonParse(str: unknown, fallback: any): any {
+  if (str == null || str === '') return fallback;
+  if (typeof str === 'object') return str;
+  try {
+    return JSON.parse(str as string);
+  } catch {
+    return fallback;
+  }
+}

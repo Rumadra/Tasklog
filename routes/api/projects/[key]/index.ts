@@ -1,0 +1,113 @@
+import { defineHandler } from 'void';
+import { apiContext } from '#server/context.ts';
+import { json, parseBody, nowSql, safeJsonParse } from '#server/http.ts';
+import { requireProject } from '#server/projects.ts';
+import type {
+  CategoryRow,
+  CustomFieldRow,
+  GithubRepoRow,
+  IssueTemplateRow,
+  IssueTypeRow,
+  MilestoneRow,
+  ProjectMemberRow,
+  ProjectRow,
+  StatusRow,
+  UserRow,
+} from '#server/types.ts';
+
+type ProjectMemberItem = Pick<UserRow, 'id' | 'user_id' | 'name' | 'email' | 'avatar_color' | 'avatar_url'> &
+  Pick<ProjectMemberRow, 'role' | 'pinned'>;
+type GithubRepoItem = Pick<
+  GithubRepoRow,
+  'id' | 'project_id' | 'owner' | 'repo' | 'display_name' | 'default_branch' | 'auto_close_issues' | 'created_at'
+> & { has_token: number };
+
+export const GET = defineHandler(async (c) => {
+  const { env } = apiContext(c);
+  const { denied, user, project } = await requireProject(c, 'NOT_FOUND');
+  if (denied) return denied;
+
+  const [issueTypes, statuses, categories, milestones, members, customFields, githubRepos, templates, pm] = await Promise.all([
+    env.DB.prepare('SELECT * FROM issue_types WHERE project_id = ? ORDER BY display_order ASC, id ASC')
+      .bind(project.id)
+      .all<IssueTypeRow>(),
+    env.DB.prepare('SELECT * FROM statuses WHERE project_id = ? ORDER BY display_order ASC, id ASC').bind(project.id).all<StatusRow>(),
+    env.DB.prepare('SELECT * FROM categories WHERE project_id = ? ORDER BY name ASC').bind(project.id).all<CategoryRow>(),
+    env.DB.prepare('SELECT * FROM milestones WHERE project_id = ? ORDER BY display_order ASC, release_due_date ASC, id ASC')
+      .bind(project.id)
+      .all<MilestoneRow>(),
+    env.DB.prepare(
+      `SELECT u.id, u.user_id, u.name, u.email, u.avatar_color, u.avatar_url, pm.role, pm.pinned
+         FROM project_members pm JOIN users u ON u.id = pm.user_id
+         WHERE pm.project_id = ? ORDER BY u.name ASC`
+    )
+      .bind(project.id)
+      .all<ProjectMemberItem>(),
+    env.DB.prepare('SELECT * FROM custom_fields WHERE project_id = ? ORDER BY display_order ASC, id ASC')
+      .bind(project.id)
+      .all<CustomFieldRow>(),
+    env.DB.prepare(
+      "SELECT id, project_id, owner, repo, display_name, default_branch, auto_close_issues, CASE WHEN access_token != '' THEN 1 ELSE 0 END as has_token, created_at FROM github_repos WHERE project_id = ? ORDER BY id ASC"
+    )
+      .bind(project.id)
+      .all<GithubRepoItem>(),
+    env.DB.prepare('SELECT * FROM issue_templates WHERE project_id = ? ORDER BY id DESC').bind(project.id).all<IssueTemplateRow>(),
+    env.DB.prepare('SELECT pinned FROM project_members WHERE project_id = ? AND user_id = ?')
+      .bind(project.id, user.id)
+      .first<Pick<ProjectMemberRow, 'pinned'>>(),
+  ]);
+
+  return json({
+    project: { ...project, pinned: pm?.pinned || 0 },
+    issueTypes: issueTypes.results,
+    statuses: statuses.results,
+    categories: categories.results,
+    milestones: milestones.results,
+    members: members.results,
+    customFields: customFields.results.map((cf) => ({
+      ...cf,
+      options: safeJsonParse(cf.options_json, []),
+    })),
+    githubRepos: githubRepos.results,
+    templates: templates.results,
+  });
+});
+
+export const PATCH = defineHandler(async (c) => {
+  const { request, env } = apiContext(c);
+  const { denied, project } = await requireProject(c, 'NOT_FOUND');
+  if (denied) return denied;
+  const body = await parseBody(request);
+  const fields: string[] = [];
+  const vals: (string | number)[] = [];
+  for (const col of ['name', 'description', 'icon_color', 'theme']) {
+    if (body[col] !== undefined) {
+      fields.push(`${col} = ?`);
+      vals.push(String(body[col]));
+    }
+  }
+  for (const col of ['chart_enabled', 'subtasking_enabled', 'wiki_enabled', 'files_enabled', 'git_enabled', 'archived']) {
+    if (body[col] !== undefined) {
+      fields.push(`${col} = ?`);
+      vals.push(body[col] ? 1 : 0);
+    }
+  }
+  if (fields.length > 0) {
+    fields.push('updated_at = ?');
+    vals.push(nowSql());
+    vals.push(project.id);
+    await env.DB.prepare(`UPDATE projects SET ${fields.join(', ')} WHERE id = ?`)
+      .bind(...vals)
+      .run();
+  }
+  const updated = await env.DB.prepare('SELECT * FROM projects WHERE id = ?').bind(project.id).first<ProjectRow>();
+  return json({ project: updated });
+});
+
+export const DELETE = defineHandler(async (c) => {
+  const { env } = apiContext(c);
+  const { denied, project } = await requireProject(c, 'NOT_FOUND');
+  if (denied) return denied;
+  await env.DB.prepare('DELETE FROM projects WHERE id = ?').bind(project.id).run();
+  return json({ ok: true });
+});

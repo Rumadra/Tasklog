@@ -1,0 +1,302 @@
+import dayjs from 'dayjs';
+import 'dayjs/locale/ja';
+import relativeTime from 'dayjs/plugin/relativeTime';
+import { ICONS, icon } from './icons.ts';
+
+dayjs.locale('ja');
+dayjs.extend(relativeTime);
+
+export { dayjs, ICONS, icon };
+
+/** API payloads are untyped JSON; each view reads the fields its endpoint returns. */
+export type ApiData = any;
+
+export interface ApiError extends Error {
+  status: number;
+  code: string;
+}
+
+export interface ApiOptions {
+  method?: string;
+  headers?: Record<string, string>;
+  body?: unknown;
+}
+
+export interface AppState {
+  space: ApiData | null;
+  user: ApiData | null;
+  needsSetup: boolean;
+  ssoEnabled: boolean;
+  ssoProviderName: string;
+  unreadNotifications: number;
+  projects: ApiData[];
+  users: ApiData[];
+  currentProject: ApiData | null;
+  projectMeta: ApiData | null;
+  sidebarCollapsed: boolean;
+  priorities: { id: number; name: string }[];
+  resolutions: { id: number; name: string }[];
+  themes: { id: string; name: string; sidebar: string; accent: string }[];
+}
+
+export const state: AppState = {
+  space: null,
+  user: null,
+  needsSetup: false,
+  ssoEnabled: false,
+  ssoProviderName: 'SSO',
+  unreadNotifications: 0,
+  projects: [],
+  users: [],
+  currentProject: null,
+  projectMeta: null,
+  sidebarCollapsed: false,
+  priorities: [
+    { id: 2, name: '高' },
+    { id: 3, name: '中' },
+    { id: 4, name: '低' },
+  ],
+  resolutions: [
+    { id: 0, name: '対応済み' },
+    { id: 1, name: '対応しない' },
+    { id: 2, name: '無効' },
+    { id: 3, name: '重複' },
+    { id: 4, name: '再現しない' },
+  ],
+  themes: [
+    { id: 'fresh-green', name: 'フレッシュグリーン', sidebar: '#4caf93', accent: '#00836b' },
+    { id: 'classic', name: 'クラシックグリーン', sidebar: '#2c9a7a', accent: '#2c9a7a' },
+    { id: 'charcoal', name: 'チャコール', sidebar: '#393939', accent: '#393939' },
+    { id: 'rose', name: 'ローズ', sidebar: '#c97279', accent: '#b0565d' },
+    { id: 'navy', name: 'ネイビー', sidebar: '#3f5f82', accent: '#2d4b6c' },
+    { id: 'sky', name: 'スカイブルー', sidebar: '#4f9ac7', accent: '#2f7aa8' },
+    { id: 'forest', name: 'フォレスト', sidebar: '#437c57', accent: '#326344' },
+    { id: 'lavender', name: 'ラベンダー', sidebar: '#7b639b', accent: '#604882' },
+    { id: 'warm-orange', name: 'ウォームオレンジ', sidebar: '#d48244', accent: '#b56528' },
+  ],
+};
+
+export async function api(path: string, options: ApiOptions = {}): Promise<ApiData> {
+  const opts: RequestInit & { headers: Record<string, string> } = {
+    method: options.method || 'GET',
+    headers: { ...options.headers },
+    credentials: 'same-origin',
+  };
+  if (options.body !== undefined && !(options.body instanceof FormData)) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(options.body);
+  } else if (options.body instanceof FormData) {
+    opts.body = options.body;
+  }
+
+  const res = await fetch(path, opts);
+  const ct = res.headers.get('Content-Type') || '';
+  const data = ct.includes('application/json') ? await res.json() : await res.text();
+  if (!res.ok) {
+    const err = new Error(data?.error?.message || `HTTP ${res.status}`) as ApiError;
+    err.status = res.status;
+    err.code = data?.error?.code || '';
+    throw err;
+  }
+  return data;
+}
+
+export function toast(message: string, type = 'success'): void {
+  const root = document.getElementById('toast-root');
+  if (!root) return;
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.setAttribute('role', 'status');
+  el.textContent = message;
+  root.appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+/**
+ * Native <dialog> modal (showModal, closedby="any" + Safari fallback).
+ */
+export function openModal(title: string, bodyHtml: string, onMount?: (dlg: HTMLDialogElement, close: () => void) => void): () => void {
+  const root = document.getElementById('modal-root')!;
+  const titleId = `dlg-title-${Date.now()}`;
+  root.innerHTML = `
+    <dialog class="tasklog-dialog" closedby="any" aria-labelledby="${titleId}">
+      <div class="modal-header">
+        <h1 id="${titleId}">${esc(title)}</h1>
+        <button type="button" class="icon-btn" id="modal-close-btn" aria-label="閉じる">${ICONS.close}</button>
+      </div>
+      <div class="modal-body">${bodyHtml}</div>
+    </dialog>
+  `;
+  const dlg = root.querySelector('dialog')!;
+  const close = () => {
+    if (dlg.open) dlg.close();
+    root.innerHTML = '';
+  };
+  dlg.addEventListener('close', () => {
+    root.innerHTML = '';
+  });
+  root.querySelector<HTMLElement>('#modal-close-btn')!.onclick = close;
+
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const outside = (e: PointerEvent) => {
+      const r = dlg.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let pressedOutside = false;
+    dlg.addEventListener('pointerdown', (e) => {
+      pressedOutside = outside(e);
+    });
+    dlg.addEventListener('pointerup', (e) => {
+      if (pressedOutside && outside(e)) close();
+    });
+  }
+
+  dlg.showModal();
+  if (onMount) onMount(dlg, close);
+  return close;
+}
+
+export function openImageLightbox(src: string | null | undefined, title = ''): void {
+  const root = document.getElementById('modal-root');
+  if (!root || !src) return;
+  root.innerHTML = `
+    <dialog class="lightbox-dialog" closedby="any" aria-label="画像プレビュー">
+      <div class="lightbox-inner">
+        <div class="flex justify-between items-center" style="width:100%;color:#fff;gap:12px;">
+          <span class="text-sm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(title || '画像プレビュー')}</span>
+          <div class="flex items-center gap-2">
+            <a href="${esc(src)}" target="_blank" rel="noopener" class="btn btn-xs" style="background:#333;color:#fff;border-color:#555;">新しいタブで開く</a>
+            <button type="button" class="icon-btn" id="lb-close" style="color:#fff;" aria-label="閉じる">${ICONS.close}</button>
+          </div>
+        </div>
+        <img src="${esc(src)}" alt="${esc(title)}" />
+      </div>
+    </dialog>
+  `;
+  const dlg = root.querySelector('dialog')!;
+  const close = () => {
+    if (dlg.open) dlg.close();
+    root.innerHTML = '';
+  };
+  dlg.addEventListener('close', () => {
+    root.innerHTML = '';
+  });
+  root.querySelector<HTMLElement>('#lb-close')!.onclick = close;
+  dlg.addEventListener('click', (e) => {
+    if (e.target === dlg) close();
+  });
+  dlg.showModal();
+}
+
+export function esc(str: unknown): string {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parseSqlDate(str: unknown): dayjs.Dayjs | null {
+  if (!str) return null;
+  const s = String(str);
+  const iso = s.includes('T') ? s : s.includes(' ') ? s.replace(' ', 'T') + 'Z' : s;
+  const d = dayjs(iso);
+  return d.isValid() ? d : null;
+}
+
+export function formatDateTime(str: unknown): string {
+  const d = parseSqlDate(str);
+  return d
+    ? d.format('YYYY/MM/DD HH:mm:ss')
+    : String(str || '')
+        .replace('T', ' ')
+        .replace(/-/g, '/')
+        .slice(0, 19);
+}
+
+export function formatDateShort(str: unknown): string {
+  if (!str) return '';
+  const d = dayjs(String(str).slice(0, 10));
+  return d.isValid() ? d.format('YYYY/MM/DD') : String(str).slice(0, 10).replace(/-/g, '/');
+}
+
+export function formatMonthDayJa(str: string | null | undefined): string {
+  if (!str) return '';
+  const d = dayjs(String(str).slice(0, 10));
+  return d.isValid() ? d.format('M月D日') : str;
+}
+
+export function formatDateHeaderJa(ymd: string | null | undefined): string {
+  if (!ymd) return '';
+  const d = dayjs(ymd);
+  return d.isValid() ? d.format('YYYY年MM月DD日(dd)') : ymd;
+}
+
+export function formatRelativeTimeJa(str: unknown): string {
+  const d = parseSqlDate(str);
+  if (!d) return formatDateTime(str);
+  if (dayjs().diff(d, 'second') < 60) return 'たった今';
+  return d.fromNow();
+}
+
+export function isOverdue(dueDate: unknown, isClosed: unknown): boolean {
+  if (!dueDate || isClosed) return false;
+  return String(dueDate).slice(0, 10) < dayjs().format('YYYY-MM-DD');
+}
+
+export function flameIconHtml(): string {
+  return `<span class="flame-icon" title="期限切れ">${ICONS.flame}</span>`;
+}
+
+export function priorityIconHtml(priorityId: number): string {
+  if (priorityId === 2) {
+    return `<span class="priority-icon priority-2" title="高">${ICONS.arrowUp}</span>`;
+  }
+  if (priorityId === 4) {
+    return `<span class="priority-icon priority-4" title="低">${ICONS.arrowDown}</span>`;
+  }
+  return `<span class="priority-icon priority-3" title="中">${ICONS.arrowRight}</span>`;
+}
+
+export function priorityLabel(priorityId: number): string {
+  return priorityId === 2 ? '高' : priorityId === 4 ? '低' : '中';
+}
+
+export function avatarHtml(name: string | null | undefined, color = '#4CAF93', sizeClass = ''): string {
+  const initial = (name || '?').trim().slice(0, 1).toUpperCase();
+  return `<span class="avatar ${sizeClass}" style="background:${esc(color)}" title="${esc(name || '')}">${esc(initial)}</span>`;
+}
+
+/** Copies `text`. The clipboard exists only in a secure context (HTTPS or localhost); elsewhere this does nothing. */
+export function copyText(text: string): void {
+  if (window.isSecureContext) navigator.clipboard.writeText(text);
+}
+
+export function activityVerbParts(type: number): { noun: string; label: string; color: string } {
+  const map: Partial<Record<number, { noun: string; label: string; color: string }>> = {
+    1: { noun: '課題を', label: '追加', color: '#5eb5a6' },
+    2: { noun: '課題を', label: '更新', color: '#5eb5a6' },
+    3: { noun: '課題に', label: 'コメント', color: '#5eb5a6' },
+    4: { noun: '課題を', label: '削除', color: '#5eb5a6' },
+    5: { noun: 'Wikiを', label: '追加', color: '#5eb5a6' },
+    6: { noun: 'Wikiを', label: '更新', color: '#5eb5a6' },
+    8: { noun: 'ファイルを', label: '追加', color: '#5eb5a6' },
+    12: { noun: 'Gitへ', label: 'プッシュ', color: '#6754b5' },
+    18: { noun: 'プルリクエストを', label: '作成', color: '#2da44e' },
+    19: { noun: 'プルリクエストを', label: '更新', color: '#8250df' },
+  };
+  return map[type] || { noun: '課題を', label: '更新', color: '#5eb5a6' };
+}
+
+export function activityBadge(type: number): string {
+  const info = activityVerbParts(type);
+  return `<span class="pill pill-action" style="background:${info.color}">${info.label}</span>`;
+}
+
+export function navigate(path: string): void {
+  if (location.pathname + location.search !== path) {
+    history.pushState({}, '', path);
+  }
+  window.dispatchEvent(new CustomEvent('tasklog:navigate'));
+}

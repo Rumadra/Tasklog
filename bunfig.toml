@@ -1,0 +1,7 @@
+[test]
+preload = ["./tests/setup.ts"]
+
+[fmt]
+printWidth = 140
+singleQuote = true
+trailingComma = "es5"

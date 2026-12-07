@@ -1,0 +1,61 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "jsPlugins": ["./lint/plugin.ts"],
+  "options": {
+    "typeAware": true,
+    "denyWarnings": true,
+    "reportUnusedDisableDirectives": "error"
+  },
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "no-useless-catch": "error",
+    "typescript/no-base-to-string": "off",
+    "typescript/no-floating-promises": "off",
+    "typescript/no-redundant-type-constituents": "off",
+    "typescript/no-unnecessary-condition": "error",
+    "typescript/no-unnecessary-type-assertion": "error",
+    "tasklog/no-emoji-or-em-dash": "error",
+    "tasklog/no-history-comments": "error",
+    "tasklog/no-repeated-statements": "error",
+    "tasklog/no-silent-catch": "error"
+  },
+  "overrides": [
+    {
+      "files": ["routes/api/**"],
+      "rules": {
+        "tasklog/use-route-guard": [
+          "error",
+          { "lookups": { "getProjectByKeyOrId": "requireProject", "getIssueByKeyOrId": "requireIssue" } }
+        ],
+        "tasklog/require-route-auth": [
+          "error",
+          {
+            "guards": ["requireAuth", "requireAdmin", "requireProject", "requireIssue", "projectFallback"],
+            "publicRoutes": [
+              "routes/api/[...path].ts",
+              "routes/api/auth/login.ts",
+              "routes/api/auth/logout.ts",
+              "routes/api/auth/me.ts",
+              "routes/api/auth/register.ts",
+              "routes/api/auth/sso/callback.ts",
+              "routes/api/auth/sso/login.ts",
+              "routes/api/bootstrap.ts",
+              "routes/api/health.ts",
+              "routes/api/scim/v2/Users.ts",
+              "routes/api/webhooks/github.ts"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["env.ts", "void.config.ts"],
+      "rules": {
+        "tasklog/no-feature-flag-env": "error",
+        "tasklog/no-unused-env": ["error", { "sources": ["{routes,server,middleware,email}/**/*.ts"] }]
+      }
+    }
+  ]
+}

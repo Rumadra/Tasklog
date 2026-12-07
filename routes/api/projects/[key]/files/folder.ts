@@ -1,0 +1,26 @@
+import { defineHandler } from 'void';
+import { apiContext } from '#server/context.ts';
+import { normalizeFolder } from '#server/files.ts';
+import { json, error, parseBody, nowSql } from '#server/http.ts';
+import { requireProject } from '#server/projects.ts';
+
+// Create folder
+export const POST = defineHandler(async (c) => {
+  const { request, env } = apiContext(c);
+  const { denied, user, project } = await requireProject(c);
+  if (denied) return denied;
+
+  const body = await parseBody(request);
+  const name = String(body.name || '')
+    .trim()
+    .replace(/[\\/]/g, '');
+  if (!name) return error('フォルダ名を入力してください', 400);
+  const parent = normalizeFolder(body.folder || '/');
+  const res = await env.DB.prepare(
+    `INSERT INTO attachments (project_id, folder_path, is_shared_file, is_folder, filename, uploaded_by, created_at)
+       VALUES (?, ?, 1, 1, ?, ?, ?)`
+  )
+    .bind(project.id, parent, name, user.id, nowSql())
+    .run();
+  return json({ folder: { id: res.meta.last_row_id, filename: name, is_folder: 1, folder_path: parent } }, 201);
+});

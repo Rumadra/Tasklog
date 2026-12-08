@@ -64,11 +64,11 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               .map(
                 (c: ApiData) => `
               <tr>
-                <td style="width:82px;"><span class="pill pill-type" style="background:${safeColor(c.issue_type_color, '#a1af2f')}">${esc(c.issue_type_name || 'タスク')}</span></td>
+                <td style="width:82px;"><span class="pill pill-type" style="--pill:${safeColor(c.issue_type_color, '#1C7ED6')}">${esc(c.issue_type_name || 'タスク')}</span></td>
                 <td style="width:118px;"><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="font-weight:700;">${esc(c.issue_key)}</a></td>
                 <td><a href="/view/${esc(c.issue_key)}" data-nav="/view/${esc(c.issue_key)}" style="color:#222;">${esc(c.summary)}</a></td>
                 <td style="width:120px;">${c.assignee_name ? `<div class="flex items-center gap-1">${avatarHtml(c.assignee_name, c.assignee_color, 'avatar-sm')} <span class="text-xs">${esc(c.assignee_name)}</span></div>` : ''}</td>
-                <td style="width:94px;text-align:center;"><span class="pill pill-status" style="min-width:74px;background:${safeColor(c.status_color, '#ed8077')}">${esc(c.status_name || '未対応')}</span></td>
+                <td style="width:94px;text-align:center;"><span class="pill pill-status" style="min-width:74px;--pill:${safeColor(c.status_color, '#E5484D')}">${esc(c.status_name || '未対応')}</span></td>
               </tr>
             `
               )
@@ -127,12 +127,12 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
                 (r: ApiData) => `
               <div class="flex justify-between items-center" style="padding:8px 16px;border-bottom:1px solid #ececec;">
                 <div class="flex items-center gap-2">
-                  <span class="pill pill-type" style="background:${safeColor(r.issue_type_color, '#a1af2f')}">${esc(r.issue_type_name || 'タスク')}</span>
+                  <span class="pill pill-type" style="--pill:${safeColor(r.issue_type_color, '#1C7ED6')}">${esc(r.issue_type_name || 'タスク')}</span>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="font-weight:700;">${esc(r.issue_key)}</a>
                   <a href="/view/${esc(r.issue_key)}" data-nav="/view/${esc(r.issue_key)}" style="color:#222;">${esc(r.summary)}</a>
                 </div>
                 <div class="flex items-center gap-2">
-                  <span class="pill pill-status" style="min-width:74px;background:${safeColor(r.status_color, '#ed8077')}">${esc(r.status_name || '')}</span>
+                  <span class="pill pill-status" style="min-width:74px;--pill:${safeColor(r.status_color, '#E5484D')}">${esc(r.status_name || '')}</span>
                   <button type="button" class="btn btn-xs" data-del-rel="${r.relation_id}">解除</button>
                 </div>
               </div>
@@ -222,14 +222,14 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         <!-- Row 1: Type pill + Key + Copy | Start/Due + Clickable Status Pill -->
         <div class="issue-top-meta">
           <div class="flex items-center gap-2">
-            <span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+            <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>
             <strong style="font-size:14px;color:#333;">${esc(i.issue_key)}</strong>
             <button type="button" class="btn-circle" id="copy-issue-key" title="課題キーと件名をコピー">${ICONS.copy}</button>
           </div>
           <div class="flex items-center gap-3" style="position:relative;">
             <span class="text-xs text-muted">開始日 <strong style="color:#333;">${esc(formatDateShort(i.start_date) || '-')}</strong></span>
             <span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 <strong>${esc(formatDateShort(i.due_date) || '-')}</strong>${overdue ? flameIconHtml() : ''}</span>
-            <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;background:${safeColor(i.status_color, '#ed8077')}" title="クリックして状態を変更">
+            <button type="button" class="pill pill-status-lg" id="inline-status-btn" style="border:none;cursor:pointer;--pill:${safeColor(i.status_color, '#E5484D')}" title="クリックして状態を変更">
               ${esc(i.status_name || '未対応')}
             </button>
           </div>
@@ -442,7 +442,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           subLeft.innerHTML = `<strong style="font-size:13px;color:#333;">${esc(i.issue_key)}</strong> <span style="font-weight:700;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(i.summary)}</span>`;
           subRight.innerHTML = `
             ${i.due_date ? `<span class="text-xs ${overdue ? 'due-overdue' : 'text-muted'}">期限日 ${esc(formatDateShort(i.due_date))}${overdue ? flameIconHtml() : ''}</span>` : ''}
-            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
+            <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
             <a href="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" data-nav="/projects/${esc(i.project_key)}/edit/${esc(i.issue_key)}" class="btn-circle" title="編集">${ICONS.edit}</a>
           `;
         } else {
@@ -510,7 +510,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         ${(meta?.statuses || [])
           .map(
             (s: ApiData) => `<div class="dropdown-item" data-set-st="${s.id}">
-              <span class="status-dot" style="background:${safeColor(s.color, '#4488C5')}"></span>
+              <span class="status-dot" style="background:${safeColor(s.color, '#3E63DD')}"></span>
               <span>${esc(s.name)}</span>
             </div>`
           )

@@ -2,6 +2,9 @@
    Tasklog design system (Cloudflare Workers, self-hosted)
    ========================================================================== */
 
+@import 'open-props/gray';
+@import 'open-props/shadows/light';
+
 /* Latin text is set in Open Sans. Without the webfont it falls back to Hiragino Sans, which is wider and moves line breaks. */
 @font-face {
   font-family: 'Open Sans';
@@ -35,16 +38,16 @@
 }
 
 :root {
-  --global-header-bg: #eef0fa;
-  --global-header-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
+  --global-header-bg: #ffffff;
+  --global-header-shadow: 0 1px 0 var(--gray-3);
   --global-header-h: 50px;
   --subheader-h: 49px;
   --sidebar-w: 200px;
 
   /* Default Project Theme: Indigo */
   --sidebar-bg: #4655c4;
-  --sidebar-hover: rgba(255, 255, 255, 0.16);
-  --sidebar-active-bg: #f0f0f0;
+  --sidebar-hover: var(--gray-1);
+  --sidebar-active-bg: var(--brand-tint);
   --sidebar-active-fg: #3341a8;
   --brand-primary: #4655c4;
   --brand-primary-hover: #3b49b3;
@@ -56,18 +59,18 @@
   --selected-bg: #3341a8;
 
   /* Surfaces & Text */
-  --canvas-bg: #f0f0f0;
+  --canvas-bg: var(--gray-1);
   --surface: #ffffff;
-  --surface-subtle: #f6f6f6;
+  --surface-subtle: var(--gray-0);
   --surface-unread: #fffde7;
-  --border: #c2c2c2;
-  --border-light: #e6e6e6;
-  --border-input: #bdbdbd;
-  --text: #222222;
-  --text-heading: #333333;
-  --text-secondary: #555555;
-  --text-muted: #767676;
-  --text-subtle: #999999;
+  --border: var(--gray-4);
+  --border-light: var(--gray-3);
+  --border-input: var(--gray-4);
+  --text: var(--gray-9);
+  --text-heading: var(--gray-9);
+  --text-secondary: var(--gray-7);
+  --text-muted: color-mix(in srgb, var(--gray-6), var(--gray-7));
+  --text-subtle: var(--gray-6);
   --link: #3341a8;
   --link-hover: #26318a;
   --danger: #d9383a;
@@ -76,13 +79,12 @@
   --ai-bg: #f6f3ff;
   --ai-border: #c9bdf5;
 
-  --radius: 4px;
-  --shadow-dropdown: 0 4px 16px rgba(0, 0, 0, 0.14);
+  --radius: 6px;
+  --shadow-dropdown: var(--shadow-3);
 }
 
 /* Per-Project Themes */
 [data-project-theme] {
-  --global-header-bg: color-mix(in srgb, var(--brand-primary) 8%, #fff);
   --brand-tint: color-mix(in srgb, var(--brand-primary) 10%, #fff);
   --selected-bg: var(--brand-primary-hover);
   /* Links, issue keys and table headings take the theme's deep tone. */
@@ -90,7 +92,6 @@
   --link-hover: color-mix(in srgb, var(--sidebar-active-fg) 72%, #000);
 }
 [data-project-theme='indigo'] {
-  --global-header-bg: #eef0fa;
   --sidebar-bg: #4655c4;
   --sidebar-active-fg: #3341a8;
   --brand-primary: #4655c4;
@@ -98,7 +99,6 @@
   --selected-bg: #3341a8;
 }
 [data-project-theme='fresh-green'] {
-  --global-header-bg: #edf4f0;
   --sidebar-bg: #4caf93;
   --sidebar-active-fg: #00836b;
   --brand-primary: #4caf93;
@@ -106,14 +106,12 @@
   --selected-bg: #2c9a7a;
 }
 [data-project-theme='classic'] {
-  --global-header-bg: #edf4f0;
   --sidebar-bg: #2c9a7a;
   --sidebar-active-fg: #2c9a7a;
   --brand-primary: #2c9a7a;
   --brand-primary-hover: #227d62;
 }
 [data-project-theme='charcoal'] {
-  --global-header-bg: #f0f0f0;
   --sidebar-bg: #393939;
   --sidebar-active-fg: #393939;
   --brand-primary: #4655c4;
@@ -350,11 +348,15 @@ textarea:focus-visible {
   width: 30px;
   height: 30px;
   border-radius: 4px;
-  color: var(--link);
+  color: var(--brand-primary);
   margin-right: 8px;
   cursor: pointer;
   flex-shrink: 0;
   text-decoration: none;
+}
+.space-logo-btn svg {
+  width: 24px;
+  height: 24px;
 }
 .space-logo-btn:hover {
   background: rgba(0, 0, 0, 0.06);
@@ -393,7 +395,7 @@ textarea:focus-visible {
   width: 24px;
   height: 24px;
   border-radius: 100%;
-  background: #6d94d4;
+  background: var(--brand-primary);
   color: #fff;
   border: none;
   display: inline-flex;
@@ -405,7 +407,7 @@ textarea:focus-visible {
   transition: background 0.12s;
 }
 .topbar-plus-btn:hover {
-  background: #5880c2;
+  background: var(--brand-primary-hover);
 }
 
 .topbar-right {
@@ -617,9 +619,10 @@ textarea:focus-visible {
   justify-content: space-between;
   min-height: 38px;
   padding: 0 20px;
-  background: var(--sidebar-bg);
-  border-radius: 4px 4px 0 0;
-  color: #fff;
+  background: var(--surface-subtle);
+  border-bottom: 1px solid var(--border-light);
+  border-radius: var(--radius) var(--radius) 0 0;
+  color: var(--text);
 }
 .dropdown-box-title {
   font-size: 14px;
@@ -639,7 +642,7 @@ textarea:focus-visible {
 }
 .dropdown-box-header-nav a,
 .dropdown-box-header-nav a:hover {
-  color: #fff;
+  color: var(--link);
 }
 .dropdown-box-tabs {
   display: flex;
@@ -653,14 +656,14 @@ textarea:focus-visible {
   border: 0;
   border-radius: 4px;
   background: transparent;
-  color: #fff;
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 700;
   line-height: 20px;
   cursor: pointer;
 }
 .dropdown-box-tab.active {
-  background: color-mix(in srgb, var(--sidebar-bg) 18%, #fff);
+  background: var(--brand-tint);
   color: var(--sidebar-active-fg);
 }
 .dropdown-box-search {
@@ -831,8 +834,9 @@ textarea:focus-visible {
 
 .project-sidebar {
   width: var(--sidebar-w);
-  background: var(--sidebar-bg);
-  color: #ffffff;
+  background: var(--surface);
+  border-right: 1px solid var(--border-light);
+  color: var(--text-secondary);
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
@@ -862,7 +866,7 @@ textarea:focus-visible {
 .sidebar-toggle-btn {
   background: none;
   border: none;
-  color: rgba(255, 255, 255, 0.85);
+  color: var(--text-muted);
   cursor: pointer;
   padding: 6px;
   border-radius: 4px;
@@ -870,21 +874,24 @@ textarea:focus-visible {
 }
 .sidebar-toggle-btn:hover {
   background: var(--sidebar-hover);
-  color: #fff;
+  color: var(--text);
 }
 
 .sidebar-nav {
   display: flex;
   flex-direction: column;
   flex: 1;
+  gap: 2px;
+  padding: 0 8px;
 }
 .sidebar-item {
   display: flex;
   align-items: center;
-  gap: 14px;
-  height: 50px;
-  padding: 14px 20px 16px 17px;
-  color: #ffffff;
+  gap: 12px;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  color: var(--text-secondary);
   font-size: 13px;
   font-weight: 400;
   line-height: 20px;
@@ -896,15 +903,20 @@ textarea:focus-visible {
 }
 .sidebar-item:hover {
   background: var(--sidebar-hover);
-  color: #fff;
+  color: var(--text);
   text-decoration: none;
 }
 .sidebar-item.active {
   background: var(--sidebar-active-bg);
   color: var(--sidebar-active-fg);
+  font-weight: 600;
 }
 .sidebar-item svg {
   flex-shrink: 0;
+  color: var(--text-muted);
+}
+.sidebar-item.active svg {
+  color: var(--brand-primary);
 }
 .project-sidebar.collapsed .sidebar-label {
   display: none;
@@ -1327,37 +1339,57 @@ textarea:focus-visible {
   line-height: 17px;
   white-space: nowrap;
 }
+.pill-type,
+.pill-type-board,
+.pill-status,
+.pill-status-lg,
+.status-stat-pill {
+  --pill: #687076;
+  background: color-mix(in srgb, var(--pill) 13%, #fff);
+  color: color-mix(in oklab, var(--pill) 55%, #000);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pill) 30%, #fff);
+  font-weight: 600;
+}
 .pill-type {
   min-width: 76px;
-  height: 19px;
-  padding: 1px 6px;
-  border-radius: 20px;
+  height: 20px;
+  padding: 1px 8px;
+  border-radius: 4px;
   font-size: 12px;
-  line-height: 17px;
+  line-height: 18px;
 }
 .pill-type-board {
   min-width: 42px;
-  height: 14px;
+  height: 16px;
   padding: 0 6px;
-  border-radius: 10px;
+  border-radius: 3px;
   font-size: 10px;
-  line-height: 14px;
+  line-height: 16px;
+}
+.pill-status,
+.pill-status-lg {
+  gap: 6px;
+  height: 22px;
+  padding: 1px 10px;
+  border-radius: 999px;
+  line-height: 20px;
+}
+.pill-status::before,
+.pill-status-lg::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pill);
 }
 .pill-status {
   min-width: 80px;
-  height: 22px;
-  padding: 1px 8px;
-  border-radius: 20px;
   font-size: 12px;
-  line-height: 20px;
 }
 .pill-status-lg {
   min-width: 110px;
-  height: 22px;
-  padding: 1px 8px;
-  border-radius: 20px;
   font-size: 13px;
-  line-height: 20px;
 }
 .pill-action {
   height: 20px;
@@ -1415,10 +1447,10 @@ textarea:focus-visible {
   color: #d9383a;
 }
 .priority-3 {
-  color: #4488c5;
+  color: var(--link);
 }
 .priority-4 {
-  color: #5eb5a6;
+  color: var(--text-muted);
 }
 
 .due-overdue {
@@ -1855,8 +1887,7 @@ textarea.form-control {
 .status-stat-pill {
   width: 100%;
   height: 22px;
-  border-radius: 11px;
-  color: #fff;
+  border-radius: 6px;
   font-weight: 700;
   font-size: 12px;
   display: flex;
@@ -3209,7 +3240,7 @@ dialog.tasklog-dialog::backdrop {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.22);
 }
 .toast.success {
-  background: #2c9a7a;
+  background: var(--gray-9);
 }
 .toast.error {
   background: #c9302c;

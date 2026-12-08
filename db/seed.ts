@@ -17,10 +17,10 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
 
   const pwHash = await hashPassword('tasklog123');
   const demoUsers = [
-    { user_id: 'admin', email: 'admin@tasklog.example', name: '山田 太郎', role: 'admin', color: '#4CAF93' },
-    { user_id: 'sato', email: 'sato@tasklog.example', name: '佐藤 美咲', role: 'member', color: '#4488C5' },
-    { user_id: 'suzuki', email: 'suzuki@tasklog.example', name: '鈴木 健太', role: 'member', color: '#FF9200' },
-    { user_id: 'tanaka', email: 'tanaka@tasklog.example', name: '田中 彩花', role: 'member', color: '#E86C9A' },
+    { user_id: 'admin', email: 'admin@tasklog.example', name: '山田 太郎', role: 'admin', color: '#4263EB' },
+    { user_id: 'sato', email: 'sato@tasklog.example', name: '佐藤 美咲', role: 'member', color: '#1C7ED6' },
+    { user_id: 'suzuki', email: 'suzuki@tasklog.example', name: '鈴木 健太', role: 'member', color: '#E8590C' },
+    { user_id: 'tanaka', email: 'tanaka@tasklog.example', name: '田中 彩花', role: 'member', color: '#D6336C' },
   ];
 
   const userIds: number[] = [];
@@ -188,8 +188,8 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
       due: addDays(7),
       est: 8,
       act: null,
-      summary: 'Backlogデータ移行ツール（API直接移行 + Chrome拡張）',
-      desc: 'Backlog API v2からの直接インポートと、Chrome拡張からのJSONエクスポート/インポートを両対応する。',
+      summary: 'プロジェクトデータのインポート・エクスポート機能',
+      desc: 'JSON ファイルでのデータ書き出し・読み込みと、CSV ファイルからの課題取り込みに対応する。',
     },
     {
       type: '要望',

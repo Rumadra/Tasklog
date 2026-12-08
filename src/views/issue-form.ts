@@ -98,7 +98,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
                 <div class="issue-meta-row">
                   <span class="issue-meta-label">状態</span>
                   <div class="issue-meta-val">
-                    <span class="status-dot" id="status-preview-dot" style="background:${safeColor(currentStatusObj?.color, '#ed8077')}"></span>
+                    <span class="status-dot" id="status-preview-dot" style="background:${safeColor(currentStatusObj?.color, '#E5484D')}"></span>
                     <select class="form-control" name="status_id" id="form-status-sel">
                       ${meta.statuses
                         .map(

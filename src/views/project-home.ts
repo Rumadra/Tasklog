@@ -69,7 +69,7 @@ export async function renderProjectHome(container: HTMLElement, projectKey: stri
         (s: ApiData) => `
         <a href="/projects/${esc(projectKey)}/issues?statusId=${s.id}" data-nav="/projects/${esc(projectKey)}/issues?statusId=${s.id}" class="status-stat-item">
           <span class="status-stat-name" title="${esc(s.name)}">${esc(s.name)}</span>
-          <span class="status-stat-pill" style="background:${safeColor(s.color, '#4488C5')}">${s.count}</span>
+          <span class="status-stat-pill" style="--pill:${safeColor(s.color, '#3E63DD')}">${s.count}</span>
         </a>
       `
       )

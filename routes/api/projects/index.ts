@@ -66,7 +66,7 @@ export const POST = defineHandler(async (c) => {
   const exists = await env.DB.prepare('SELECT id FROM projects WHERE project_key = UPPER(?)').bind(projectKey).first();
   if (exists) return error(`プロジェクトキー ${projectKey} は既に使用されています`, 409);
 
-  const colors = ['#4CAF93', '#4488C5', '#FF9200', '#7EA800', '#E86C9A', '#6B84B3', '#9C6ADE'];
+  const colors = ['#4263EB', '#1C7ED6', '#7048E8', '#AE3EC9', '#D6336C', '#E03131', '#E8590C', '#495057'];
   const iconColor =
     body.icon_color === undefined || body.icon_color === ''
       ? colors[Math.floor(Math.random() * colors.length)]

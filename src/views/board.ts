@@ -80,7 +80,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
               <div class="board-col" data-status-id="${s.id}">
                 <div class="board-col-header">
                   <div class="flex items-center gap-2">
-                    <span class="status-dot" style="background:${safeColor(s.color, '#4488C5')}"></span>
+                    <span class="status-dot" style="background:${safeColor(s.color, '#3E63DD')}"></span>
                     <span>${esc(s.name)}</span>
                     <span class="board-count-pill">${cards.length}</span>
                   </div>
@@ -101,7 +101,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
                         <div class="board-card" draggable="true" data-issue-key="${esc(i.issue_key)}">
                           <div class="flex justify-between items-center" style="margin-bottom:6px;">
                             <div class="flex items-center gap-2">
-                              <span class="pill pill-type-board" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+                              <span class="pill pill-type-board" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>
                               <span style="font-size:12px;font-weight:400;color:var(--link);">${esc(i.issue_key)}</span>
                             </div>
                           </div>

@@ -46,17 +46,17 @@ export type NotificationEmailOutcome = { userId: number } & EmailSendResult;
 export type BackgroundContext = Pick<ExecutionContext, 'waitUntil'> | null | undefined;
 
 export const DEFAULT_ISSUE_TYPES = [
-  { name: 'タスク', color: '#7EA800', display_order: 1 },
-  { name: 'バグ', color: '#990000', display_order: 2 },
-  { name: '要望', color: '#FF9200', display_order: 3 },
-  { name: 'その他', color: '#2779CA', display_order: 4 },
+  { name: 'タスク', color: '#1C7ED6', display_order: 1 },
+  { name: 'バグ', color: '#CE2C31', display_order: 2 },
+  { name: '要望', color: '#8E4EC6', display_order: 3 },
+  { name: 'その他', color: '#687076', display_order: 4 },
 ];
 
 export const DEFAULT_STATUSES = [
-  { name: '未対応', color: '#ED8077', display_order: 1, is_closed: 0 },
-  { name: '処理中', color: '#4488C5', display_order: 2, is_closed: 0 },
-  { name: '処理済み', color: '#5EB5A6', display_order: 3, is_closed: 0 },
-  { name: '完了', color: '#A1AF2F', display_order: 4, is_closed: 1 },
+  { name: '未対応', color: '#E5484D', display_order: 1, is_closed: 0 },
+  { name: '処理中', color: '#3E63DD', display_order: 2, is_closed: 0 },
+  { name: '処理済み', color: '#F5A524', display_order: 3, is_closed: 0 },
+  { name: '完了', color: '#30A46C', display_order: 4, is_closed: 1 },
 ];
 
 export const PRIORITIES = [

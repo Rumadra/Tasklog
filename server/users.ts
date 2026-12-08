@@ -15,7 +15,7 @@ export function validEmail(email: string | undefined): email is string {
   return !!email && EMAIL.test(email);
 }
 
-export const AVATAR_COLORS = ['#4CAF93', '#4488C5', '#ED8077', '#FF9200', '#7EA800', '#8E6CEF', '#E86C9A', '#3B5998'];
+export const AVATAR_COLORS = ['#4263EB', '#1C7ED6', '#7048E8', '#AE3EC9', '#D6336C', '#E03131', '#E8590C', '#495057'];
 
 type BootstrapSpace = Pick<SpaceSettingsRow, 'id' | 'space_name' | 'theme' | 'allow_signup'>;
 

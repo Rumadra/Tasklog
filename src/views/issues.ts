@@ -105,7 +105,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
         <div class="issue-slideover">
           <div class="flex justify-between items-center mb-2">
             <div class="flex items-center gap-2">
-              <span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span>
+              <span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span>
               <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:700;">${esc(i.issue_key)}</a>
             </div>
             <div class="flex gap-1">
@@ -388,7 +388,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
                   : ''
             }
           </td>
-          <td style="width:88px;"><span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name || 'タスク')}</span></td>
+          <td style="width:88px;"><span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name || 'タスク')}</span></td>
           <td style="width:128px;white-space:nowrap;">
             <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" style="font-weight:600;" onclick="event.stopPropagation()">${esc(i.issue_key)}</a>
           </td>
@@ -406,7 +406,7 @@ export async function renderIssuesList(container: HTMLElement, projectKey: strin
             }
           </td>
           <td style="width:104px;text-align:center;">
-            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '未対応')}</span>
+            <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '未対応')}</span>
           </td>
           ${visibleCols.category ? `<td class="text-sm text-muted" style="white-space:nowrap;">${esc(i.category_name || '')}</td>` : ''}
           ${visibleCols.priority ? `<td style="width:58px;text-align:center;">${priorityIconHtml(i.priority_id)}</td>` : ''}

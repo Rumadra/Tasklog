@@ -540,7 +540,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
       <header class="topbar">
         <div class="topbar-left">
           <a href="/" data-nav="/" class="space-logo-btn" title="${esc(state.space?.space_name || 'Tasklog')} ダッシュボード">
-            ${ICONS.building}
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="7" fill="currentColor" /><path d="M8 7h16v4.5h-5.75V25h-4.5V11.5H8z" fill="#fff" /></svg>
           </a>
           <a href="/" data-nav="/" class="topbar-nav-item ${location.pathname === '/' ? 'active' : ''}">ダッシュボード</a>
           <div style="position:relative;"><button type="button" class="topbar-nav-item" id="nav-projects-btn">プロジェクト</button></div>
@@ -993,7 +993,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                   <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="dropdown-item" style="flex-direction:column;align-items:flex-start;gap:3px;">
                     <div class="flex items-center justify-between" style="width:100%;">
                       <strong style="color:var(--link);font-size:12px;">${esc(i.issue_key)}</strong>
-                      <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
+                      <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
                     </div>
                     <div style="font-size:12px;color:#222;">${esc(i.summary)}</div>
                     ${i.due_date ? `<div class="text-xs ${isOverdue(i.due_date, i.is_closed) ? 'due-overdue' : 'text-muted'}">期限: ${esc(formatDateShort(i.due_date))}${isOverdue(i.due_date, i.is_closed) ? flameIconHtml() : ''}</div>` : ''}

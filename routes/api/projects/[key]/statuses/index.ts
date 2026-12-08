@@ -6,7 +6,7 @@ export const POST = defineHandler(async (c) =>
     table: 'statuses',
     key: 'status',
     emptyNameError: '状態名を入力してください',
-    defaultColor: '#4488C5',
+    defaultColor: '#3E63DD',
     withClosed: true,
   })
 );

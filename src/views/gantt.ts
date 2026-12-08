@@ -88,7 +88,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           </div>
           <h3 style="margin:0 0 8px;font-size:15px;line-height:1.4;">${esc(i.summary)}</h3>
           <div class="flex gap-2 items-center mb-3">
-            <span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
+            <span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span>
             <span class="text-xs text-muted">担当: ${esc(i.assignee_name || '未設定')}</span>
           </div>
           <div class="text-xs text-muted mb-3">期間: <strong>${esc(formatDateShort(i.start_date) || '未設定')}</strong> 〜 <strong>${esc(formatDateShort(i.due_date) || '未設定')}</strong></div>
@@ -118,7 +118,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
                     (i: ApiData) => `<tr>
                     <td style="white-space:nowrap;"><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="font-weight:700;">${esc(i.issue_key)}</a></td>
                     <td><a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="undated-link" style="color:#222;">${esc(i.summary)}</a></td>
-                    <td><span class="pill pill-status" style="min-width:68px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span></td>
+                    <td><span class="pill pill-status" style="min-width:68px;--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name || '')}</span></td>
                   </tr>`
                   )
                   .join('')}
@@ -263,7 +263,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
           const spanDays = Math.max(1, diffDays(sDt, eDt) + 1);
           const leftPx = startIdx * dayWidth;
           const widthPx = Math.max(Math.max(dayWidth, 14), spanDays * dayWidth - 1);
-          const accentColor = iss.status_color || '#4488c5';
+          const accentColor = iss.status_color || '#3E63DD';
           const barBg = hexToSoftBg(accentColor, isParent ? 0.55 : 0.48);
           barHtml = `
             <div class="gantt-bar ${isParent ? 'is-parent' : ''}"
@@ -285,7 +285,7 @@ export async function renderGantt(container: HTMLElement, projectKey: string | n
               <a href="/view/${esc(iss.issue_key)}" data-nav="/view/${esc(iss.issue_key)}" style="color:var(--link);font-weight:${isParent ? '700' : '500'};" onclick="event.stopPropagation()">${esc(iss.summary)}</a>
             </span>
             <span style="width:28px;flex-shrink:0;display:flex;justify-content:center;">${iss.assignee_name ? avatarHtml(iss.assignee_name, iss.assignee_color, 'avatar-sm') : ''}</span>
-            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;background:${safeColor(iss.status_color, '#ed8077')}">${esc(iss.status_name || '')}</span>
+            <span class="pill pill-status" style="min-width:68px;height:20px;font-size:10px;--pill:${safeColor(iss.status_color, '#E5484D')}">${esc(iss.status_name || '')}</span>
             <span style="width:16px;flex-shrink:0;text-align:center;">${overdue ? flameIconHtml() : ''}</span>
           </div>
         `;

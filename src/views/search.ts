@@ -155,7 +155,7 @@ const COLUMNS: Record<ColumnKey, Column> = {
     label: '種別',
     cell: (i) =>
       i.issue_type_name
-        ? `<span class="pill pill-type" style="background:${safeColor(i.issue_type_color, '#a1af2f')}">${esc(i.issue_type_name)}</span>`
+        ? `<span class="pill pill-type" style="--pill:${safeColor(i.issue_type_color, '#1C7ED6')}">${esc(i.issue_type_name)}</span>`
         : '',
   },
   key: {
@@ -189,7 +189,7 @@ const COLUMNS: Record<ColumnKey, Column> = {
     className: 'issue-search-center',
     cell: (i) =>
       i.status_name
-        ? `<span class="pill pill-status" style="background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name)}</span>`
+        ? `<span class="pill pill-status" style="--pill:${safeColor(i.status_color, '#E5484D')}">${esc(i.status_name)}</span>`
         : '',
   },
   category: { label: 'カテゴリー', className: 'issue-search-nowrap', cell: (i) => esc(i.category_name || '') },

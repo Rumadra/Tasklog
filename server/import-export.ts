@@ -288,7 +288,7 @@ export async function importTasklogBundle(
     (t: { name: string; color?: string }, i) =>
       db
         .prepare('INSERT INTO issue_types (project_id, name, color, display_order) VALUES (?, ?, ?, ?)')
-        .bind(projectId, t.name, isValidHexColor(t.color) ? t.color : '#7EA800', i + 1),
+        .bind(projectId, t.name, isValidHexColor(t.color) ? t.color : '#1C7ED6', i + 1),
     (t) => t.name
   );
   const getStatusMap = stageGroup(
@@ -296,7 +296,7 @@ export async function importTasklogBundle(
     (s: { name: string; color?: string; is_closed?: unknown }, i) =>
       db
         .prepare('INSERT INTO statuses (project_id, name, color, display_order, is_closed) VALUES (?, ?, ?, ?, ?)')
-        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#4488C5', i + 1, s.is_closed ? 1 : 0),
+        .bind(projectId, s.name, isValidHexColor(s.color) ? s.color : '#3E63DD', i + 1, s.is_closed ? 1 : 0),
     (s) => s.name
   );
   const getCategoryMap = stageGroup(

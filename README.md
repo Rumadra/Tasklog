@@ -2,18 +2,27 @@
 
 **Cloudflare で動かせるセルフホスト型のプロジェクト管理ツールです。**
 
-Backlog の代わりとして使える、MIT ライセンスのオープンソースソフトウェアです。課題管理・ボード・ガントチャート・Wiki・ファイル共有に加え、GitHub 連携や REST API・CLI・MCP サーバー・AI アシスタントを備えています。
+MIT ライセンスのオープンソースソフトウェアです。課題管理・ボード・ガントチャート・Wiki・ファイル共有に加え、GitHub 連携や REST API・CLI・MCP サーバー・AI アシスタントを備えています。
 
-Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**月額 $5（Workers Paid プラン / 小規模チームなら Free プラン）** で無制限ユーザー・無制限プロジェクトを高速運用できます。アプリ全体を TypeScript で記述し、[Void](https://void.cloud)（Vite プラグイン）でビルド・ローカル実行・デプロイします。フロントエンドは `vite` + `lucide`（アイコン）+ `marked` + `dompurify` + `uqr`（2段階認証の QR コード）で構成し、全ビューをルート単位でコード分割することで初期 JS を **69.1 KB（gzip 20.6 KB）** まで軽量化しています。
+Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**月額 $5（Workers Paid プラン / 小規模チームなら Free プラン）** で無制限ユーザー・無制限プロジェクトを高速運用できます。アプリ全体を TypeScript で記述し、[Void](https://void.cloud)（Vite プラグイン）でビルド・ローカル実行・デプロイします。フロントエンドは `vite` + `lucide`（アイコン）+ `marked` + `dompurify` + `uqr`（2段階認証の QR コード）で構成し、全ビューをルート単位でコード分割することで初期 JS を **69.5 KB（gzip 20.7 KB）** まで軽量化しています。
 
-[![Tasklog デモ動画（36秒）](docs/media/tasklog-demo-poster.jpg)](docs/media/tasklog-demo.mp4)
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/screen-issues.webp" alt="課題一覧画面" /><br />課題一覧画面</td>
+    <td width="50%"><img src="docs/media/screen-board.webp" alt="ボード画面" /><br />ボード画面</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="docs/media/screen-gantt.webp" alt="ガントチャート画面" /><br />ガントチャート画面</td>
+    <td width="50%"><img src="docs/media/screen-detail.webp" alt="課題の詳細画面" /><br />課題の詳細画面</td>
+  </tr>
+</table>
 
 ---
 
 ## 主な機能
 
 - **画面と操作**:
-  - 既定のインディゴほか全10色（フレッシュグリーン・クラシックグリーン・チャコール・ローズ・ネイビー・スカイブルー・フォレスト・ラベンダー・ウォームオレンジ）をプロジェクトごとに選べ、上部バーの色も淡く変わります
+  - 既定のインディゴほか全10色（フレッシュグリーン・クラシックグリーン・チャコール・ローズ・ネイビー・スカイブルー・フォレスト・ラベンダー・ウォームオレンジ）をプロジェクトごとに選べ、左上のロゴ・ボタン・リンク・サイドバーの選択項目に反映されます
   - 200px のサイドバーや画面下に固定されたコメント欄、スクロールしても残る課題の見出しで迷わず操作できます
   - 期限切れの印や種別・状態のラベルで状況を把握でき、/・p・c・? のキーボードショートカットにも対応します
 - **複数プロジェクト＆横断ビュー**:
@@ -403,9 +412,9 @@ Secret を省略できるのは、`GITHUB_WEBHOOK_SECRET` を設定した環境�
 
 ---
 
-## Backlog との関係
+## Backlog からの移行と商標
 
-Tasklog は Backlog の代わりとして使える独立したオープンソースソフトウェアです。Backlog は株式会社ヌーラボの製品であり、Tasklog およびその開発者は株式会社ヌーラボとは関係ありません。既存のデータを移すための機能として、Chrome 拡張機能・Backlog API・CSV によるインポートを用意しています。
+Backlog は株式会社ヌーラボの製品であり、Tasklog とその開発者は同社と関係ありません。Backlog のデータを移す機能として、Chrome 拡張機能・Backlog API・CSV によるインポートを用意しています。
 
 ---
 

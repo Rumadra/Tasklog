@@ -30,9 +30,9 @@ function renderBurndownSvg(burndown: ApiData): string {
         <line x1="28" y1="18" x2="28" y2="102" stroke="#dcdcdc" stroke-width="1"/>
         <line x1="28" y1="102" x2="286" y2="102" stroke="#dcdcdc" stroke-width="1"/>
         <line x1="28" y1="60" x2="286" y2="60" stroke="#efefef" stroke-width="1"/>
-        <line x1="28" y1="${y(total)}" x2="286" y2="102" stroke="#b8c9c2" stroke-width="1.5" stroke-dasharray="4 3"/>
-        ${series.length > 1 ? `<polyline points="${points}" fill="none" stroke="#4caf93" stroke-width="2.4"/>` : ''}
-        ${lastPoint ? `<circle cx="${x(lastPoint.date)}" cy="${y(lastPoint.remaining)}" r="4" fill="#4caf93"><title>${esc(lastPoint.date)} 残 ${lastPoint.remaining}件</title></circle>` : ''}
+        <line x1="28" y1="${y(total)}" x2="286" y2="102" stroke="#c2c6d3" stroke-width="1.5" stroke-dasharray="4 3"/>
+        ${series.length > 1 ? `<polyline points="${points}" fill="none" style="stroke:var(--brand-primary)" stroke-width="2.4"/>` : ''}
+        ${lastPoint ? `<circle cx="${x(lastPoint.date)}" cy="${y(lastPoint.remaining)}" r="4" style="fill:var(--brand-primary)"><title>${esc(lastPoint.date)} 残 ${lastPoint.remaining}件</title></circle>` : ''}
         <text x="24" y="${y(top) + 3}" text-anchor="end" font-size="9" fill="#888">${top}</text>
         <text x="24" y="105" text-anchor="end" font-size="9" fill="#888">0</text>
         <text x="28" y="116" font-size="9" fill="#888">${esc(formatDateShort(milestone.start_date))}</text>

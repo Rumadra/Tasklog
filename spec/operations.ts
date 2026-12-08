@@ -15,7 +15,7 @@ const lk = (type: FieldType, d: string, lookup: Lookup, arg?: string, extra?: Pa
 const id = (what: string, lookup?: Lookup): Field => reqInt(`${what}のID`, lookup ? { lookup } : undefined);
 
 const ROLES = ['admin', 'member', 'guest'] as const;
-const THEMES = ['fresh-green', 'classic', 'charcoal', 'rose', 'navy', 'sky', 'forest', 'lavender', 'warm-orange'] as const;
+const THEMES = ['indigo', 'fresh-green', 'classic', 'charcoal', 'rose', 'navy', 'sky', 'forest', 'lavender', 'warm-orange'] as const;
 const ACTIVITY_FILTERS = ['all', 'issue', 'comment', 'wiki', 'file', 'git'] as const;
 const WEBHOOK_FORMATS = ['json', 'slack', 'discord'] as const;
 const WEBHOOK_EVENTS =

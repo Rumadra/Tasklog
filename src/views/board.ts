@@ -159,7 +159,7 @@ export async function renderBoard(container: HTMLElement, projectKey: string) {
         const stId = Number(btn.dataset.quickAddSt);
         const host = container.querySelector<HTMLElement>(`#quick-add-host-${stId}`)!;
         host.innerHTML = `
-          <form class="board-card" style="border-color:#4caf93;" id="qa-form-${stId}">
+          <form class="board-card" style="border-color:var(--brand-primary);" id="qa-form-${stId}">
             <input class="form-control mb-2" name="summary" required placeholder="課題の件名を入力..." autofocus style="height:30px;font-size:12px;" />
             <div class="flex justify-between">
               <button type="button" class="btn btn-xs" id="qa-cancel-${stId}">キャンセル</button>

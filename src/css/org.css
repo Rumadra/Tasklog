@@ -37,12 +37,12 @@
   cursor: pointer;
 }
 .org-nav-item:hover {
-  background: #edf4f0;
-  color: #00836b;
+  background: var(--brand-tint);
+  color: var(--link);
 }
 .org-nav-item.active {
-  background: #e6f4ee;
-  color: #00836b;
+  background: var(--brand-tint);
+  color: var(--link);
   font-weight: 700;
 }
 .org-main {
@@ -97,7 +97,7 @@
   transition: transform 0.16s;
 }
 .toggle-switch input:checked + .toggle-slider {
-  background: #4caf93;
+  background: var(--brand-primary);
 }
 .toggle-switch input:checked + .toggle-slider::before {
   transform: translateX(18px);

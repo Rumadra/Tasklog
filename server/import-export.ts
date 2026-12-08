@@ -1,6 +1,7 @@
 import { DEFAULT_ISSUE_TYPES, DEFAULT_STATUSES } from './db.ts';
 import { isValidHexColor, nowSql, sanitizeProjectKey } from './http.ts';
 import type { AuthUser, RequestBody, UserRole, UserRow } from './types.ts';
+import { DEFAULT_THEME } from './themes.ts';
 import { AVATAR_COLORS, validEmail } from './users.ts';
 
 /** Backlog API v2 payloads; only the fields read by the importer are relied on. */
@@ -233,8 +234,8 @@ export async function importTasklogBundle(
       projectKey,
       projName,
       String(p.description || ''),
-      /^#[0-9a-fA-F]{6}$/.test(String(p.icon_color)) ? p.icon_color : '#4CAF93',
-      typeof p.theme === 'string' && p.theme ? p.theme : 'fresh-green',
+      /^#[0-9a-fA-F]{6}$/.test(String(p.icon_color)) ? p.icon_color : '#4655C4',
+      typeof p.theme === 'string' && p.theme ? p.theme : DEFAULT_THEME,
       flag(p.chart_enabled),
       flag(p.subtasking_enabled),
       flag(p.wiki_enabled),

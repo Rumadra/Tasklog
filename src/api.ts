@@ -32,7 +32,7 @@ export interface AppState {
   sidebarCollapsed: boolean;
   priorities: { id: number; name: string }[];
   resolutions: { id: number; name: string }[];
-  themes: { id: string; name: string; sidebar: string; accent: string }[];
+  themes: { id: string; name: string; sidebar: string; accent: string; header?: string }[];
 }
 
 export const state: AppState = {
@@ -61,9 +61,10 @@ export const state: AppState = {
     { id: 4, name: '再現しない' },
   ],
   themes: [
-    { id: 'fresh-green', name: 'フレッシュグリーン', sidebar: '#4caf93', accent: '#00836b' },
-    { id: 'classic', name: 'クラシックグリーン', sidebar: '#2c9a7a', accent: '#2c9a7a' },
-    { id: 'charcoal', name: 'チャコール', sidebar: '#393939', accent: '#393939' },
+    { id: 'indigo', name: 'インディゴ', sidebar: '#4655c4', accent: '#3341a8', header: '#eef0fa' },
+    { id: 'fresh-green', name: 'フレッシュグリーン', sidebar: '#4caf93', accent: '#00836b', header: '#edf4f0' },
+    { id: 'classic', name: 'クラシックグリーン', sidebar: '#2c9a7a', accent: '#2c9a7a', header: '#edf4f0' },
+    { id: 'charcoal', name: 'チャコール', sidebar: '#393939', accent: '#393939', header: '#f0f0f0' },
     { id: 'rose', name: 'ローズ', sidebar: '#c97279', accent: '#b0565d' },
     { id: 'navy', name: 'ネイビー', sidebar: '#3f5f82', accent: '#2d4b6c' },
     { id: 'sky', name: 'スカイブルー', sidebar: '#4f9ac7', accent: '#2f7aa8' },
@@ -321,12 +322,12 @@ export function priorityLabel(priorityId: number): string {
   return priorityId === 2 ? '高' : priorityId === 4 ? '低' : '中';
 }
 
-export function safeColor(color: unknown, fallback = '#4CAF93'): string {
+export function safeColor(color: unknown, fallback = '#4655C4'): string {
   const s = typeof color === 'string' ? color.trim() : '';
   return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3}|[0-9a-fA-F]{5})?$/.test(s) ? s : fallback;
 }
 
-export function avatarHtml(name: string | null | undefined, color = '#4CAF93', sizeClass = ''): string {
+export function avatarHtml(name: string | null | undefined, color = '#4655C4', sizeClass = ''): string {
   const initial = (name || '?').trim().slice(0, 1).toUpperCase();
   return `<span class="avatar ${sizeClass}" style="background:${safeColor(color)}" title="${esc(name || '')}">${esc(initial)}</span>`;
 }
@@ -348,18 +349,18 @@ export async function copyText(text: string, done: string): Promise<void> {
 
 export function activityVerbParts(type: number): { noun: string; label: string; color: string } {
   const map: Partial<Record<number, { noun: string; label: string; color: string }>> = {
-    1: { noun: '課題を', label: '追加', color: '#5eb5a6' },
-    2: { noun: '課題を', label: '更新', color: '#5eb5a6' },
-    3: { noun: '課題に', label: 'コメント', color: '#5eb5a6' },
-    4: { noun: '課題を', label: '削除', color: '#5eb5a6' },
-    5: { noun: 'Wikiを', label: '追加', color: '#5eb5a6' },
-    6: { noun: 'Wikiを', label: '更新', color: '#5eb5a6' },
-    8: { noun: 'ファイルを', label: '追加', color: '#5eb5a6' },
+    1: { noun: '課題を', label: '追加', color: 'var(--brand-primary)' },
+    2: { noun: '課題を', label: '更新', color: 'var(--brand-primary)' },
+    3: { noun: '課題に', label: 'コメント', color: 'var(--brand-primary)' },
+    4: { noun: '課題を', label: '削除', color: 'var(--brand-primary)' },
+    5: { noun: 'Wikiを', label: '追加', color: 'var(--brand-primary)' },
+    6: { noun: 'Wikiを', label: '更新', color: 'var(--brand-primary)' },
+    8: { noun: 'ファイルを', label: '追加', color: 'var(--brand-primary)' },
     12: { noun: 'Gitへ', label: 'プッシュ', color: '#6754b5' },
     18: { noun: 'プルリクエストを', label: '作成', color: '#2da44e' },
     19: { noun: 'プルリクエストを', label: '更新', color: '#8250df' },
   };
-  return map[type] || { noun: '課題を', label: '更新', color: '#5eb5a6' };
+  return map[type] || { noun: '課題を', label: '更新', color: 'var(--brand-primary)' };
 }
 
 export function optionsHtml(

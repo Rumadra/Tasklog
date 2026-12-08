@@ -5,10 +5,10 @@ import type { Access, Field, Operation } from './types.ts';
 const ACCESS_LABELS: Record<Access, string> = { public: '認証不要', user: '要認証', admin: '管理者のみ', token: '専用の認証' };
 
 const STYLE = `
-  :root { --accent: #00836b; --line: #dfe5e2; --muted: #66706c; }
+  :root { --accent: #3341a8; --line: #dfe1e8; --muted: #666b78; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.7 -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif; color: #222; background: #f6f9f7; }
-  header { background: #4caf93; color: #fff; padding: 20px 32px; }
+  body { margin: 0; font: 14px/1.7 -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", Meiryo, sans-serif; color: #222; background: #f6f7fb; }
+  header { background: #4655c4; color: #fff; padding: 20px 32px; }
   header h1 { margin: 0; font-size: 22px; }
   header p { margin: 4px 0 0; opacity: 0.9; }
   .layout { display: flex; align-items: flex-start; max-width: 1180px; margin: 0 auto; }
@@ -26,7 +26,7 @@ const STYLE = `
   .summary { font-weight: 700; }
   .also { color: var(--muted); font-size: 12px; }
   code, pre { font: 13px ui-monospace, Menlo, Consolas, monospace; }
-  pre { padding: 12px 14px; background: #1f2a27; color: #e6f2ee; border-radius: 6px; overflow-x: auto; }
+  pre { padding: 12px 14px; background: #1f2230; color: #e8eaf2; border-radius: 6px; overflow-x: auto; }
   table { width: 100%; margin-top: 8px; border-collapse: collapse; font-size: 13px; }
   th, td { padding: 4px 8px; border-top: 1px solid var(--line); text-align: left; vertical-align: top; }
   th { color: var(--muted); font-weight: 400; white-space: nowrap; }

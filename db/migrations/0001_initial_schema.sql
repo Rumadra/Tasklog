@@ -4,7 +4,7 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS space_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   space_name TEXT NOT NULL DEFAULT 'Tasklog Space',
-  theme TEXT NOT NULL DEFAULT 'fresh-green',
+  theme TEXT NOT NULL DEFAULT 'indigo',
   allow_signup INTEGER NOT NULL DEFAULT 1,
   github_default_token TEXT DEFAULT '',
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT NOT NULL,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('admin', 'member', 'guest')),
-  avatar_color TEXT NOT NULL DEFAULT '#4CAF93',
+  avatar_color TEXT NOT NULL DEFAULT '#4655C4',
   avatar_url TEXT DEFAULT '',
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -91,7 +91,7 @@ CREATE TABLE IF NOT EXISTS projects (
   project_key TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   description TEXT DEFAULT '',
-  icon_color TEXT NOT NULL DEFAULT '#4CAF93',
+  icon_color TEXT NOT NULL DEFAULT '#4655C4',
   chart_enabled INTEGER NOT NULL DEFAULT 1,
   subtasking_enabled INTEGER NOT NULL DEFAULT 1,
   wiki_enabled INTEGER NOT NULL DEFAULT 1,
@@ -102,7 +102,7 @@ CREATE TABLE IF NOT EXISTS projects (
   created_by INTEGER REFERENCES users(id),
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now')),
-  theme TEXT NOT NULL DEFAULT 'fresh-green'
+  theme TEXT NOT NULL DEFAULT 'indigo'
 );
 
 CREATE TABLE IF NOT EXISTS project_members (

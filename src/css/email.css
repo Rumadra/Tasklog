@@ -9,9 +9,9 @@
   border: 1px solid var(--border-light);
 }
 .email-status.is-ready {
-  background: #edf4f0;
-  border-color: #c5dfd2;
-  color: #245b4a;
+  background: var(--brand-tint);
+  border-color: color-mix(in srgb, var(--brand-primary) 25%, #fff);
+  color: var(--link-hover);
 }
 .email-status.is-blocked {
   background: #fdeeee;

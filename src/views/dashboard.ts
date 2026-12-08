@@ -85,7 +85,7 @@ export function renderActivityList(activities: ApiData[] | null | undefined, new
 
           return `
             <div class="activity-item ${isNew ? 'is-recent' : ''}"${isNew ? ' title="前回の表示以降の更新"' : ''}>
-              ${avatarHtml(actor, a.user_color || '#4CAF93', 'avatar-lg')}
+              ${avatarHtml(actor, a.user_color || '#4655C4', 'avatar-lg')}
               <div class="activity-body">
                 <div class="activity-meta">
                   <div class="activity-sentence">
@@ -143,7 +143,7 @@ export function openNewProjectModal(onCreated?: (project: ApiData) => void): voi
           </div>
           <div class="form-group">
             <label class="form-label">アイコンカラー</label>
-            <input type="color" name="icon_color" value="#4CAF93" style="width:54px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+            <input type="color" name="icon_color" value="#4655C4" style="width:54px;height:34px;border:1px solid #ccc;border-radius:4px;" />
           </div>
         </div>
         <div class="modal-footer" style="padding:12px 0 0;border:none;">

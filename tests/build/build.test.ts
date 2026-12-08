@@ -24,7 +24,7 @@ describe('production build', () => {
     assert.ok(cssHref, 'Expected a bundled stylesheet link in index.html');
     const css = await fetch(`${baseUrl}${cssHref}`);
     assert.equal(css.status, 200);
-    assert.ok((await css.text()).toLowerCase().replaceAll(' ', '').includes('--sidebar-bg:#4caf93'));
+    assert.ok((await css.text()).toLowerCase().replaceAll(' ', '').includes('--sidebar-bg:#4655c4'));
 
     const scriptSrc = html.match(/src="(\/assets\/[^"]+\.js)"/)?.[1];
     assert.ok(scriptSrc, 'Expected a bundled script in index.html');

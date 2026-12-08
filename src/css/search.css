@@ -37,7 +37,7 @@
   transform: rotate(-90deg);
 }
 .issue-search-collapse:hover {
-  color: #00836b;
+  color: var(--link);
 }
 
 .issue-search-summary {
@@ -119,7 +119,7 @@
   height: 18px;
   padding: 0 5px;
   border-radius: 9px;
-  background: #2c9a7a;
+  background: var(--selected-bg);
   color: #fff;
   font-size: 11px;
   font-weight: 700;
@@ -131,7 +131,7 @@
   border: none;
   background: none;
   padding: 0;
-  color: #00836b;
+  color: var(--link);
   font-size: 13px;
   cursor: pointer;
 }
@@ -192,11 +192,11 @@
   white-space: nowrap;
 }
 .issue-search-option:hover {
-  background: #f2f7f5;
+  background: color-mix(in srgb, var(--brand-primary) 6%, #fff);
 }
 .issue-search-option[aria-pressed='true'] {
-  background: #d6e9e2;
-  border-left-color: #8cc0ae;
+  background: color-mix(in srgb, var(--brand-primary) 18%, #fff);
+  border-left-color: color-mix(in srgb, var(--brand-primary) 50%, #fff);
 }
 
 .issue-search-check {
@@ -266,10 +266,10 @@
 .issue-search-submit {
   border: 1px solid #c8c8c8;
   background: #fff;
-  color: #00836b;
+  color: var(--link);
 }
 .issue-search-submit:hover {
-  background: #f2f7f5;
+  background: color-mix(in srgb, var(--brand-primary) 6%, #fff);
 }
 
 .issue-search-results-head {
@@ -357,7 +357,7 @@
   white-space: nowrap;
 }
 .issue-search-table th > button:hover {
-  background: #f4faf7;
+  background: color-mix(in srgb, var(--brand-primary) 4%, #fff);
 }
 .issue-search-table th[aria-sort='ascending'] > button::after {
   content: ' ▲';
@@ -381,7 +381,7 @@
   background: #fffbe0;
 }
 .issue-search-table td a {
-  color: #00836b;
+  color: var(--link);
 }
 .issue-search-table .issue-search-summary-link {
   color: #333;
@@ -513,5 +513,5 @@
   padding: 0;
 }
 .issue-search-table tbody tr.picked {
-  background: #e3f4ee;
+  background: var(--brand-tint);
 }

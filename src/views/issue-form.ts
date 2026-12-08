@@ -285,7 +285,7 @@ export async function renderIssueForm(container: HTMLElement, projectKey: string
     if (dz) {
       dz.addEventListener('dragover', (e: DragEvent) => {
         e.preventDefault();
-        dz.style.borderColor = '#4caf93';
+        dz.style.borderColor = 'var(--brand-primary)';
       });
       dz.addEventListener('dragleave', () => {
         dz.style.borderColor = '#bdbdbd';

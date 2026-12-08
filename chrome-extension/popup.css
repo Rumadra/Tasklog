@@ -10,7 +10,7 @@ body {
   background: #f0f0f0;
 }
 .header {
-  background: #edf4f0;
+  background: #eef0fa;
   border-bottom: 1px solid #cfdcd5;
   padding: 12px 14px;
 }
@@ -23,7 +23,7 @@ body {
   width: 30px;
   height: 30px;
   border-radius: 6px;
-  background: #42ce9f;
+  background: #4655c4;
   color: #fff;
   font-weight: 800;
   font-size: 17px;
@@ -61,7 +61,7 @@ h1 {
   align-items: center;
 }
 .help-link {
-  color: #00836b;
+  color: #3341a8;
   text-decoration: none;
   font-weight: 600;
   font-size: 11px;
@@ -82,7 +82,7 @@ input[type='url'] {
 }
 input:focus {
   outline: none;
-  border-color: #4caf93;
+  border-color: #4655c4;
 }
 .row {
   display: flex;
@@ -101,12 +101,12 @@ input:focus {
   cursor: pointer;
 }
 .btn-primary {
-  background: #4caf93;
-  border-color: #4caf93;
+  background: #4655c4;
+  border-color: #4655c4;
   color: #fff;
 }
 .btn-primary:hover {
-  background: #3d9a7f;
+  background: #3b49b3;
 }
 .btn-dark {
   background: #393939;
@@ -135,7 +135,7 @@ input:focus {
 .link-btn {
   background: none;
   border: none;
-  color: #00836b;
+  color: #3341a8;
   font-weight: 600;
   cursor: pointer;
   font-size: 11px;
@@ -158,11 +158,11 @@ input:focus {
   cursor: pointer;
 }
 .proj-item:hover {
-  background: #edf4f0;
+  background: #eef0fa;
 }
 .proj-key {
   font-size: 10px;
-  color: #00836b;
+  color: #3341a8;
   font-weight: 700;
 }
 .checkbox-row {
@@ -181,9 +181,9 @@ input:focus {
 .status {
   padding: 9px 11px;
   border-radius: 4px;
-  background: #edf4f0;
-  border: 1px solid #b9ddd0;
-  color: #1f5c4a;
+  background: #eef0fa;
+  border: 1px solid #c5cbee;
+  color: #26318a;
   font-weight: 600;
   font-size: 11px;
   line-height: 1.5;

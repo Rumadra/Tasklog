@@ -5,6 +5,7 @@ import { PRIORITIES, RESOLUTIONS } from './db.ts';
 import { resolveMailTransport } from './email.ts';
 import { json } from './http.ts';
 import { ssoReady } from './sso.ts';
+import { DEFAULT_THEME } from './themes.ts';
 import type { AuthUser, OrgSettingsRow, SpaceSettingsRow, UserRow } from './types.ts';
 
 const EMAIL = /^[^\s@]+@[^\s@]+$/;
@@ -65,7 +66,7 @@ export async function bootstrapResponse({
     }
   }
   return json({
-    space: space || { space_name: 'Tasklog Space', theme: 'fresh-green', allow_signup: 1 },
+    space: space || { space_name: 'Tasklog Space', theme: DEFAULT_THEME, allow_signup: 1 },
     user: fullUser,
     needsSetup: !hasUser,
     ssoEnabled: !!sso,

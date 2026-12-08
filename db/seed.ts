@@ -40,7 +40,7 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
   await env.DB.prepare("UPDATE space_settings SET space_name = 'Tasklog Demo Space' WHERE id = 1").run();
 
   const p1 = await env.DB.prepare(
-    "INSERT INTO projects (project_key, name, description, icon_color, theme, created_by) VALUES ('TASK', 'Tasklog コア開発', 'Cloudflare Workers + D1 + R2で動作するOSSプロジェクト管理ツール', '#4CAF93', 'fresh-green', ?)"
+    "INSERT INTO projects (project_key, name, description, icon_color, theme, created_by) VALUES ('TASK', 'Tasklog コア開発', 'Cloudflare Workers + D1 + R2で動作するOSSプロジェクト管理ツール', '#4655C4', 'indigo', ?)"
   )
     .bind(adminId)
     .run();
@@ -202,7 +202,7 @@ export async function seedDemoDataIfEmpty(env: { DB: D1Database }): Promise<bool
       due: addDays(20),
       est: 6,
       act: null,
-      summary: 'プロジェクト別テーマカラー切替（9色パレット）',
+      summary: 'プロジェクト別テーマカラー切替（10色パレット）',
       desc: 'プロジェクト設定のテーマ画面からサイドバーのテーマカラーを変更できるようにする。',
     },
   ];

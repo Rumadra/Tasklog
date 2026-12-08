@@ -491,7 +491,7 @@ interface ShellOptions {
 
 function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, options: ShellOptions = {}) {
   const proj = projectMeta?.project || null;
-  const projectTheme = proj?.theme || state.space?.theme || 'fresh-green';
+  const projectTheme = proj?.theme || state.space?.theme || 'indigo';
   const spaceSubnav = options.spaceSubnav || null; // 'gantt' | 'space-settings' | 'org' | 'search'
   const flush = Boolean(options.flush);
 
@@ -992,7 +992,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                     (i: ApiData) => `
                   <a href="/view/${esc(i.issue_key)}" data-nav="/view/${esc(i.issue_key)}" class="dropdown-item" style="flex-direction:column;align-items:flex-start;gap:3px;">
                     <div class="flex items-center justify-between" style="width:100%;">
-                      <strong style="color:#00836b;font-size:12px;">${esc(i.issue_key)}</strong>
+                      <strong style="color:var(--link);font-size:12px;">${esc(i.issue_key)}</strong>
                       <span class="pill pill-status" style="min-width:60px;height:18px;font-size:10px;background:${safeColor(i.status_color, '#ed8077')}">${esc(i.status_name || '')}</span>
                     </div>
                     <div style="font-size:12px;color:#222;">${esc(i.summary)}</div>
@@ -1035,7 +1035,7 @@ function buildShell(projectMeta: ApiData | null, activeSidebar: string | null, o
                 .map(
                   (n: ApiData) => `
                 <a href="${n.issue_key ? `/view/${esc(n.issue_key)}` : '/'}" data-nav="${n.issue_key ? `/view/${esc(n.issue_key)}` : '/'}" ${n.is_read ? '' : `data-unread-notif="${n.id}"`} class="dropdown-item" style="${n.is_read ? '' : 'background:#fffde7;'}">
-                  ${avatarHtml(n.sender_name || 'S', n.sender_color || '#4CAF93', 'avatar-sm')}
+                  ${avatarHtml(n.sender_name || 'S', n.sender_color || '#4655C4', 'avatar-sm')}
                   <div style="min-width:0;flex:1;">
                     <div class="text-sm"><strong>${esc(n.sender_name || 'System')}</strong> → ${esc(n.issue_key || '')}</div>
                     <div class="text-xs text-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(n.issue_summary || n.reason)}</div>

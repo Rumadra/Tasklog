@@ -113,7 +113,7 @@ function buildPayload(
             : payload?.description
               ? String(payload.description).slice(0, 300)
               : undefined,
-          color: colorMap[event] || 0x4caf93,
+          color: colorMap[event] || 0x4655c4,
           footer: { text: `Tasklog • ${project?.name || ''}` },
           timestamp: new Date().toISOString(),
         },

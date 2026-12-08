@@ -167,7 +167,7 @@ export async function renderGit(container: HTMLElement, projectKey: string) {
       }
       const res = await api(endpoint);
       const notice = res.github_error
-        ? `<div style="padding:8px 12px;background:#f7fbf9;border:1px solid #cce3d9;border-radius:4px;color:#2e6050;font-size:12px;margin-bottom:12px;">
+        ? `<div style="padding:8px 12px;background:var(--brand-tint);border:1px solid color-mix(in srgb, var(--brand-primary) 25%, #fff);border-radius:4px;color:var(--link-hover);font-size:12px;margin-bottom:12px;">
             GitHubからデータを取得できませんでした（${esc(res.github_error)}）。${
               res.source === 'local_cache'
                 ? 'GitHub Webhookで受信済みのイベントを表示しています。'

@@ -20,7 +20,7 @@
 }
 
 .mfa-status-on {
-  color: #00836b;
+  color: var(--link);
 }
 
 .mfa-status-off {
@@ -79,7 +79,7 @@
 
 .mfa-manual summary {
   cursor: pointer;
-  color: #00836b;
+  color: var(--link);
 }
 
 .mfa-secret {
@@ -112,9 +112,9 @@
 .mfa-recovery {
   max-width: 560px;
   padding: 14px 16px;
-  border: 1px solid #c5dfd2;
+  border: 1px solid color-mix(in srgb, var(--brand-primary) 25%, #fff);
   border-radius: 6px;
-  background: #f7fbf9;
+  background: color-mix(in srgb, var(--brand-primary) 4%, #fff);
 }
 
 .mfa-recovery-title {

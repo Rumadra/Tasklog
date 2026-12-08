@@ -176,7 +176,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
           <div class="comment-item" data-comment-id="${c.id}">
             <div class="flex justify-between items-start gap-2">
               <div class="flex items-center gap-3">
-                ${avatarHtml(c.user_name || 'GitHub', c.user_color || '#4CAF93', 'avatar-lg')}
+                ${avatarHtml(c.user_name || 'GitHub', c.user_color || '#4655C4', 'avatar-lg')}
                 <div>
                   <div style="font-weight:700;font-size:13px;color:#222;">${esc(c.user_name || 'GitHub連携')}</div>
                   <div class="text-xs text-muted">${esc(formatDateTime(c.created_at))}</div>
@@ -257,7 +257,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
         <div class="issue-card-main mb-3">
           <div class="issue-reporter-row">
             <div class="flex items-center gap-3">
-              ${avatarHtml(i.creator_name || 'User', i.creator_color || '#4CAF93', 'avatar-lg')}
+              ${avatarHtml(i.creator_name || 'User', i.creator_color || '#4655C4', 'avatar-lg')}
               <div>
                 <div style="font-weight:700;font-size:14px;color:#222;">${esc(i.creator_name || '')}</div>
                 <div class="text-xs text-muted">登録日 ${esc(formatDateTime(i.created_at))}</div>
@@ -278,7 +278,7 @@ export async function renderIssueDetail(container: HTMLElement, issueKey: string
               [
                 [
                   '優先度',
-                  `${priorityIconHtml(i.priority_id)} <span style="padding:1px 6px;background:#edf4f0;color:#00836b;border-radius:3px;font-size:11px;font-weight:600;">${priorityLabel(i.priority_id)}</span>`,
+                  `${priorityIconHtml(i.priority_id)} <span style="padding:1px 6px;background:var(--brand-tint);color:var(--link);border-radius:3px;font-size:11px;font-weight:600;">${priorityLabel(i.priority_id)}</span>`,
                 ],
                 [
                   '担当者',

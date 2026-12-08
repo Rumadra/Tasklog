@@ -3,7 +3,7 @@ import { requireAuth, requireNonGuest } from '#server/auth.ts';
 import { apiContext } from '#server/context.ts';
 import { initProjectDefaults } from '#server/db.ts';
 import { json, error, isValidHexColor, parseBody, sanitizeProjectKey } from '#server/http.ts';
-import { isThemeId } from '#server/themes.ts';
+import { DEFAULT_THEME, isThemeId } from '#server/themes.ts';
 import type { ProjectRow, UserRole } from '#server/types.ts';
 
 type ProjectListItem = ProjectRow & { pinned: number | null; my_role: UserRole; open_issues: number; total_issues: number };
@@ -73,7 +73,7 @@ export const POST = defineHandler(async (c) => {
       : String(body.icon_color).trim();
   if (!isValidHexColor(iconColor)) return error('アイコン色は #RRGGBB 形式で指定してください', 400);
 
-  const theme = isThemeId(body.theme) ? body.theme : 'fresh-green';
+  const theme = isThemeId(body.theme) ? body.theme : DEFAULT_THEME;
 
   const res = await env.DB.prepare(
     `INSERT INTO projects (project_key, name, description, icon_color, theme, chart_enabled, subtasking_enabled, wiki_enabled, files_enabled, git_enabled, created_by)

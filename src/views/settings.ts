@@ -87,7 +87,7 @@ export async function renderProjectSettings(
           </div>
           <div class="form-group">
             <label class="form-label">アイコンカラー</label>
-            <input type="color" name="icon_color" value="${esc(p.icon_color || '#4CAF93')}" style="width:54px;height:34px;border:1px solid #ccc;border-radius:4px;" />
+            <input type="color" name="icon_color" value="${esc(p.icon_color || '#4655C4')}" style="width:54px;height:34px;border:1px solid #ccc;border-radius:4px;" />
           </div>
 
           <hr style="border:none;border-top:1px solid #e5e5e5;margin:20px 0;" />
@@ -155,7 +155,7 @@ export async function renderProjectSettings(
         </table>
       `;
     } else if (tab === 'theme') {
-      const currentTheme = p.theme || 'fresh-green';
+      const currentTheme = p.theme || 'indigo';
       bodyHtml = `
         <h2 style="margin:0 0 6px;font-size:17px;">テーマ</h2>
         <p class="text-sm text-muted mb-3">プロジェクトごとにサイドバーとアクセントカラーを選択できます（クリックで即座に反映されます）。</p>
@@ -167,7 +167,7 @@ export async function renderProjectSettings(
               <div class="theme-swatch-preview">
                 <div style="width:36%;background:${t.sidebar};"></div>
                 <div style="flex:1;background:#f0f0f0;display:flex;flex-direction:column;">
-                  <div style="height:12px;background:#edf4f0;border-bottom:1px solid #d9d9d9;"></div>
+                  <div style="height:12px;background:${t.header || `color-mix(in srgb, ${t.sidebar} 8%, #fff)`};border-bottom:1px solid #d9d9d9;"></div>
                   <div style="flex:1;padding:6px;"><div style="height:8px;width:65%;background:#fff;border:1px solid #dcdcdc;border-radius:2px;"></div></div>
                 </div>
               </div>
@@ -886,7 +886,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
       bodyHtml = `
         <h2 style="margin:0 0 12px;font-size:17px;">スペースの編集</h2>
         <div class="mb-3">
-          <a href="/org" data-nav="/org" class="btn btn-sm" style="color:#00836b;">組織の管理はこちらから</a>
+          <a href="/org" data-nav="/org" class="btn btn-sm" style="color:var(--link);">組織の管理はこちらから</a>
         </div>
         <form id="space-form" style="max-width:520px;">
           <div class="form-group">
@@ -929,7 +929,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
               <span><strong>${mb} MB</strong> / 10 GB（無料枠）</span>
             </div>
             <div style="height:10px;background:#e5e5e5;border-radius:5px;overflow:hidden;">
-              <div style="height:100%;width:${Math.max(1, Number(pct))}%;background:#4caf93;"></div>
+              <div style="height:100%;width:${Math.max(1, Number(pct))}%;background:var(--brand-primary);"></div>
             </div>
           </div>
           <div style="display:grid;grid-template-columns:repeat(3, 1fr);gap:12px;">
@@ -943,7 +943,7 @@ export async function renderSpaceSettings(container: HTMLElement, initialTab = '
             ]
               .map(
                 ([lbl, val]) =>
-                  `<div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">${lbl}</div><div style="font-size:24px;font-weight:700;color:#00836b;">${val}</div></div>`
+                  `<div class="card card-body" style="text-align:center;"><div class="text-xs text-muted">${lbl}</div><div style="font-size:24px;font-weight:700;color:var(--link);">${val}</div></div>`
               )
               .join('')}
           </div>

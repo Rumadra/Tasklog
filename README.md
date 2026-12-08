@@ -1,10 +1,10 @@
 # Tasklog
 
-**Cloudflare にセルフホストする、オープンソースのプロジェクト管理ツール。Backlog の代わりに使えます**
+**Cloudflare で動かせるセルフホスト型のプロジェクト管理ツールです。**
+
+Backlog の代わりとして使える、MIT ライセンスのオープンソースソフトウェアです。課題管理・ボード・ガントチャート・Wiki・ファイル共有に加え、GitHub 連携や REST API・CLI・MCP サーバー・AI アシスタントを備えています。
 
 Cloudflare Workers + D1 + R2 のみで完結する軽量構成を採用し、**月額 $5（Workers Paid プラン / 小規模チームなら Free プラン）** で無制限ユーザー・無制限プロジェクトを高速運用できます。アプリ全体を TypeScript で記述し、[Void](https://void.cloud)（Vite プラグイン）でビルド・ローカル実行・デプロイします。フロントエンドは `vite` + `lucide`（アイコン）+ `marked` + `dompurify` + `uqr`（2段階認証の QR コード）で構成し、全ビューをルート単位でコード分割することで初期 JS を **69.1 KB（gzip 20.6 KB）** まで軽量化しています。
-
-Backlog のような使い勝手で、**自分の GitHub リポジトリ連携** と **Backlog データ移行 Chrome 拡張機能（Manifest V3）** を同梱しています。
 
 [![Tasklog デモ動画（36秒）](docs/media/tasklog-demo-poster.jpg)](docs/media/tasklog-demo.mp4)
 
@@ -13,9 +13,9 @@ Backlog のような使い勝手で、**自分の GitHub リポジトリ連携**
 ## 主な機能
 
 - **画面と操作**:
-  - 50px ペールミントのグローバルバー (`#edf4f0`)、プロジェクト別テーマ切替対応の 200px サイドバー（9色: フレッシュグリーン / クラシック / チャコール / ローズ / ネイビー / スカイ / フォレスト / ラベンダー / ウォームオレンジ）
-  - 課題詳細の**画面下部固定コメントドック**＆スクロール連動スティッキーヘッダー
-  - 期限切れ赤い炎アイコン、種別／状態ピル、キーボードショートカット (`/`, `p`, `c`, `?`)
+  - 既定のインディゴほか全10色（フレッシュグリーン・クラシックグリーン・チャコール・ローズ・ネイビー・スカイブルー・フォレスト・ラベンダー・ウォームオレンジ）をプロジェクトごとに選べ、上部バーの色も淡く変わります
+  - 200px のサイドバーや画面下に固定されたコメント欄、スクロールしても残る課題の見出しで迷わず操作できます
+  - 期限切れの印や種別・状態のラベルで状況を把握でき、/・p・c・? のキーボードショートカットにも対応します
 - **複数プロジェクト＆横断ビュー**:
   - プロジェクトピン留め、**プロジェクト横断ガントチャート (`/gantt`)**
   - **課題の検索（プロジェクト横断、`/search`）**: 状態・担当者・日付などの条件、並び替え、ページ送り、検索条件の保存、CSV 出力（コメント付きも可）、まとめて操作
@@ -64,7 +64,7 @@ Backlog のような使い勝手で、**自分の GitHub リポジトリ連携**
 
 ## Backlog からのデータ移行（4通りの方法）
 
-全プロジェクト・全課題・全コメント・全 Wiki をまとめて移せるように、Tasklog では **公式 Chrome 拡張機能** を含む 4 通りの移行手段を提供しています。
+全プロジェクト・全課題・全コメント・全 Wiki をまとめて移せるように、Tasklog では **同梱の Chrome 拡張機能** を含む 4 通りの移行手段を提供しています。
 
 ### 1. 同梱 Chrome 拡張機能（おすすめ・1クリック移行）
 
@@ -308,14 +308,21 @@ Void がリソース ID を記録した `void.lock.json` が生成された場�
 
 ### 新しい版への更新
 
-変更点は [Releases](https://github.com/natsumeaurlia/Tasklog/releases) か `CHANGELOG.md` で確認します。新しいリリースのタグを取り込んでから、同じ手順でデプロイします。D1 のマイグレーションは `bun run deploy` が適用します。
+変更点は GitHub の [Releases](https://github.com/natsumeaurlia/Tasklog/releases) か `CHANGELOG.md` で確認します。新しいリリースのタグを取り込んでからデプロイします。D1 のマイグレーションは `bun run deploy` が適用します。
 
 ```bash
 git fetch --tags
-git merge vX.Y.Z   # 取り込むリリースのタグ
+git merge vX.Y.Z
 bun install
 bun run deploy
 ```
+
+#### 2.0.0 より前にクローンした場合
+
+2.0.0 で git の履歴を書き換えたため、2.0.0 より前にクローンした作業コピーでは新しいタグを `git merge` で取り込めません。リポジトリをクローンし直したうえで、次の設定をしてから `bun install` と `bun run deploy` を実行します。
+
+1. `void.config.ts` の `cloudflare.name` に、これまで使っていた Worker の名前を設定します。
+2. 既存の D1 と R2 を使うため、`void.config.ts` の `cloudflare` 内のコメントにある `d1_databases` と `r2_buckets` の書き方で指定します。指定しないと `bun run deploy` が新しく作成します。
 
 ### メール送信の設定
 
@@ -393,6 +400,18 @@ Secret を省略できるのは、`GITHUB_WEBHOOK_SECRET` を設定した環境�
 - **受信メールは、差出人アドレスをメール基盤の検証結果のまま信用します。** 差出人を偽装できる経路で受信ドメインを運用しないでください。
 
 連携後の設定（表示名、デフォルトブランチ、トークン、Webhook Secret、自動完了の有効・無効）は、Git タブの **連携設定** から変更できます。CLI では `tasklog repo add -p TASK owner/repo` / `tasklog repo edit -p TASK <ID> --default-branch main`、API では `PATCH /api/projects/{project}/git/repos/{repo}` です。トークンと Secret は保存後に画面や API へ返されません。
+
+---
+
+## Backlog との関係
+
+Tasklog は Backlog の代わりとして使える独立したオープンソースソフトウェアです。Backlog は株式会社ヌーラボの製品であり、Tasklog およびその開発者は株式会社ヌーラボとは関係ありません。既存のデータを移すための機能として、Chrome 拡張機能・Backlog API・CSV によるインポートを用意しています。
+
+---
+
+## メンテナンスについて
+
+Tasklog は1人のメンテナが空いた時間に細く長く保守しています。不具合の報告は GitHub の Issues で受け付けています。返信や対応には時間がかかることがあります。
 
 ---
 

@@ -1,3 +1,4 @@
+import { Parser } from 'htmlparser2';
 import { recordActivity } from './db.ts';
 import { nowSql, extractIssueKeys } from './http.ts';
 import { reindexIssue, upsertSearchIndex } from './jp-search.ts';
@@ -15,20 +16,49 @@ export interface InboundEmail {
   text: string;
 }
 
+/** Text past this length is not read: the body keeps 10,000 characters of it. The markup before it has no limit. */
+const MAX_TEXT_LENGTH = 200_000;
+/** Tags nested past this depth are not read: the parser searches its open tags for every end tag, and no real mail nests this deep. */
+const MAX_DEPTH = 500;
+/** `title` and not `head`: a document may leave `</head>` out, and the parser then keeps `head` open over the body. */
+const SKIPPED = new Set(['script', 'style', 'title']);
+const LINE_END = new Set(['p', 'div', 'li']);
+
+/** The text of an HTML part: a line break for each block end, no tags, and none of the script, style or title text. */
+function htmlToText(html: string): string {
+  let out = '';
+  let skipped = 0;
+  let depth = 0;
+  const add = (text: string) => {
+    out += text;
+    if (out.length > MAX_TEXT_LENGTH) parser.pause();
+  };
+  const parser = new Parser({
+    // By name alone: `onopentag` would have the parser collect every attribute first.
+    onopentagname(name) {
+      if (++depth > MAX_DEPTH) parser.pause();
+      if (SKIPPED.has(name)) skipped++;
+      else if (name === 'br') add('\n');
+    },
+    ontext(text) {
+      if (!skipped) add(text);
+    },
+    onclosetag(name) {
+      depth--;
+      if (SKIPPED.has(name)) skipped--;
+      else if (LINE_END.has(name)) add('\n');
+    },
+  });
+  parser.end(html);
+  return out.slice(0, MAX_TEXT_LENGTH).replace(/\u00a0/g, ' ');
+}
+
 /** The decoded fields of a parsed message. A mail with only an HTML part keeps its text without the tags. */
 export function inboundFromParsed(
   envelope: { from: string; to: string },
   parsed: Pick<ParsedEmail, 'subject' | 'text' | 'html'>
 ): InboundEmail {
-  const text =
-    parsed.text ||
-    (parsed.html || '')
-      .replace(/<(br|\/p|\/div|\/li)\b[^>]*>/gi, '\n')
-      .replace(/<[^>]+>/g, '')
-      .replace(/&nbsp;/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&');
+  const text = parsed.text || htmlToText(parsed.html || '');
   return { from: envelope.from, to: envelope.to, subject: parsed.subject || '', text };
 }
 

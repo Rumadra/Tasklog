@@ -17,28 +17,25 @@ import { createRouteApp } from '../helpers/route-app.ts';
 
 const ORIGIN = 'https://tasklog.example.net';
 const apiPath = '../../src/api.ts';
-type Stmt = { bind(this: void, ...p: unknown[]): Stmt; raw(this: void, ...a: unknown[]): Promise<unknown> };
+type Stmt = { sql?: string; bind(this: void, ...p: unknown[]): Stmt };
 
 /** Parks the next write to `issues` until `release`, so another request can land between its read and its write. */
 function holdNextIssueWrite(DB: D1Database) {
-  const db = DB as unknown as { prepare(this: void, sql: string): Stmt };
+  const db = DB as unknown as { prepare(this: void, sql: string): Stmt; batch(this: void, stmts: Stmt[]): Promise<unknown> };
   const parked = Promise.withResolvers<void>();
   const gate = Promise.withResolvers<void>();
   let armed = true;
-  const orig = db.prepare;
-  const wrap = (s: Stmt, sql: string): Stmt => ({
-    ...s,
-    bind: (...p) => wrap(s.bind(...p), sql),
-    raw: async (...a) => {
-      if (armed && sql.startsWith('update "issues"')) {
-        armed = false;
-        parked.resolve();
-        await gate.promise;
-      }
-      return s.raw(...a);
-    },
-  });
-  db.prepare = (sql) => wrap(orig(sql), sql);
+  const { prepare, batch } = db;
+  const wrap = (s: Stmt, sql: string): Stmt => ({ ...s, sql, bind: (...p) => wrap(s.bind(...p), sql) });
+  db.prepare = (sql) => wrap(prepare(sql), sql);
+  db.batch = async (stmts) => {
+    if (armed && stmts.some((s) => s.sql?.startsWith('update "issues"'))) {
+      armed = false;
+      parked.resolve();
+      await gate.promise;
+    }
+    return batch(stmts);
+  };
   return { parked: parked.promise, release: () => gate.resolve() };
 }
 
@@ -148,6 +145,19 @@ describe('issue times', () => {
       '2026-12-12',
       '18:00',
     ]);
+  });
+
+  it('leaves the people of an issue as they were when a write is refused for its date', async () => {
+    const { DB, sqlite, create, patch, one } = await workspace();
+    const { id, issue_key: key } = (await create({ due_date: '2026-12-12' })).data.issue;
+    const people = () => sqlite.prepare('SELECT user_id, role FROM issue_assignees WHERE issue_id = ?').all(id);
+    const hold = holdNextIssueWrite(DB);
+    const inflight = patch(key, { due_time: '09:00', assignee_ids: [one('SELECT id FROM users WHERE user_id = ?', 'sato').id] });
+    await hold.parked;
+    assert.equal((await patch(key, { due_date: '' })).status, 200);
+    hold.release();
+    assert.equal((await inflight).status, 409);
+    assert.deepEqual(people(), []);
   });
 
   it('sorts by time within a day and carries times through CSV and JSON', async () => {

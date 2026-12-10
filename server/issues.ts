@@ -1,4 +1,4 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, exists, sql } from 'drizzle-orm';
 import type { CloudContext } from 'void';
 import {
   buildPeopleSyncStatements,
@@ -546,33 +546,38 @@ export async function applyIssueUpdate(
   let updated: IssueRow = issue;
   const written = Object.keys(set).length > 0 || peopleChanged;
   if (written) {
+    const db = orm(env.DB);
     const where = and(
       eq(issues.id, issue.id),
       expectedUpdatedAt !== null ? eq(issues.updated_at, expectedUpdatedAt) : undefined,
       ...pairsAsRead
     );
-    const rows = await orm(env.DB)
-      .update(issues)
-      .set({ ...set, updated_by: user.id, updated_at: now })
-      .where(where)
-      .returning();
-    const saved = rows.at(0);
+    // The lists go first, each under the condition the row is updated on, and the row last: in one batch they all
+    // apply, or none do when the issue changed in the meantime or a statement fails.
+    const [first, ...rest] = [
+      ...buildPeopleSyncStatements(
+        env.DB,
+        issue.id,
+        {
+          assigneeIds: assigneesChanged ? nextAssigneeIds : undefined,
+          reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
+          ballHolderId: ballChanged ? nextBallHolderId : undefined,
+        },
+        now,
+        exists(db.select({ id: issues.id }).from(issues).where(where))
+      ),
+      db
+        .update(issues)
+        .set({ ...set, updated_by: user.id, updated_at: now })
+        .where(where)
+        .returning(),
+    ];
+    const [saved] = (await db.batch([first, ...rest])).at(-1) as [IssueRow?];
     if (!saved) {
       const current = await loadIssueConflictSnapshot(env.DB, issue.id, issue);
       return { error: CONFLICT_MESSAGE, conflict: true, current, issue: null, changeLog: null, commentId: null };
     }
     updated = saved;
-    const peopleStmts = buildPeopleSyncStatements(
-      env.DB,
-      issue.id,
-      {
-        assigneeIds: assigneesChanged ? nextAssigneeIds : undefined,
-        reviewerIds: reviewersChanged ? nextReviewerIds : undefined,
-        ballHolderId: ballChanged ? nextBallHolderId : undefined,
-      },
-      now
-    );
-    if (peopleStmts.length > 0) await env.DB.batch(peopleStmts);
   }
   if (body.description !== undefined) {
     await claimInlineAttachments(env.DB, {
@@ -769,7 +774,10 @@ export async function createIssue(
     },
     now
   );
-  if (syncStmts.length > 0) await env.DB.batch(syncStmts);
+  if (syncStmts.length > 0) {
+    const [first, ...rest] = syncStmts;
+    await orm(env.DB).batch([first, ...rest]);
+  }
 
   await upsertSearchIndex(env.DB, {
     entityType: 'issue',

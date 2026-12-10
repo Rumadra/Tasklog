@@ -103,3 +103,32 @@ export const issues = sqliteTable('issues', {
   start_time: text().notNull().default(''),
   due_time: text().notNull().default(''),
 });
+
+export const issueAssignees = sqliteTable(
+  'issue_assignees',
+  {
+    issue_id: integer().notNull(),
+    user_id: integer().notNull(),
+    role: text().notNull(),
+    created_at: text().notNull().default(now),
+  },
+  (t) => [primaryKey({ columns: [t.issue_id, t.user_id, t.role] })]
+);
+
+export const issueBallHolders = sqliteTable('issue_ball_holders', {
+  issue_id: integer().primaryKey(),
+  user_id: integer(),
+  updated_at: text().notNull().default(now),
+});
+
+export const issueComments = sqliteTable('issue_comments', {
+  id: integer().primaryKey({ autoIncrement: true }),
+  issue_id: integer().notNull(),
+  content: text().notNull().default(''),
+  change_log_json: text().default('[]'),
+  created_by: integer(),
+  created_at: text().notNull().default(now),
+  updated_at: text().notNull().default(now),
+  is_internal: integer().notNull().default(0),
+  guest_author_name: text().notNull().default(''),
+});

@@ -20,6 +20,7 @@ import * as templatesRoute from '../../routes/api/projects/[key]/templates/index
 import * as wikiRoute from '../../routes/api/projects/[key]/wikis/[...wiki].ts';
 import * as wikisRoute from '../../routes/api/projects/[key]/wikis/index.ts';
 import * as githubHookRoute from '../../routes/api/webhooks/github.ts';
+import { parseBody } from '../../server/http.ts';
 import type { Env } from '../../server/types.ts';
 import { createMemoryBucket, createMemoryDb, seededApiKey } from '../helpers/memory-db.ts';
 import { createRouteApp } from '../helpers/route-app.ts';
@@ -296,6 +297,22 @@ describe('Git pull requests from the received events', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe('a JSON body that is not an object', () => {
+  it('is read as a body without fields', async () => {
+    for (const body of [null, 'text', 5, true, []]) {
+      const request = new Request('https://tasklog.example.net/', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      assert.deepEqual(await parseBody(request), {});
+    }
+    const { app, as } = await workspace();
+    const res = await app.request('/api/projects/TASK/issues', { method: 'POST', headers: as('admin'), body: null });
+    assert.equal(res.status, 400);
   });
 });
 

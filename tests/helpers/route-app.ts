@@ -14,7 +14,7 @@ export interface RouteResponse {
 }
 
 export interface RouteApp {
-  /** Sends a request and waits for the background work it scheduled before returning. */
+  /** Sends a request, with a URLSearchParams body as a form and any other body as JSON, and waits for the background work it scheduled. */
   request(path: string, options?: { method?: string; body?: unknown; headers?: Record<string, string> }): Promise<RouteResponse>;
 }
 
@@ -40,8 +40,10 @@ export function createRouteApp(env: Env, routes: Record<string, RouteModule>, { 
   return {
     async request(path, options = {}) {
       const headers = { ...options.headers };
-      let body: string | undefined;
-      if (options.body !== undefined) {
+      let body: URLSearchParams | string | undefined;
+      if (options.body instanceof URLSearchParams) {
+        body = options.body;
+      } else if (options.body !== undefined) {
         headers['Content-Type'] ??= 'application/json';
         body = JSON.stringify(options.body);
       }

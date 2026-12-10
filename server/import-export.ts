@@ -161,6 +161,12 @@ async function usersByUniqueName(db: D1Database): Promise<Map<string, number>> {
   return byName;
 }
 
+// The issues table is not STRICT, so SQLite stores non-numeric values as text.
+function importedHours(value: unknown): number | null {
+  if (typeof value === 'string') value = value.trim() ? Number(value) : null;
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
 export async function importTasklogBundle(
   db: D1Database,
   importer: AuthUser,
@@ -359,8 +365,8 @@ export async function importTasklogBundle(
               linked(item.assignee_ref) ?? null,
               String(item.start_date || ''),
               String(item.due_date || ''),
-              item.estimated_hours ?? null,
-              item.actual_hours ?? null,
+              importedHours(item.estimated_hours),
+              importedHours(item.actual_hours),
               [0, 1, 2, 3, 4].includes(item.resolution_id) ? item.resolution_id : null,
               customFieldValues(item.custom_fields),
               creatorId,

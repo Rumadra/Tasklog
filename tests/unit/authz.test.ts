@@ -200,21 +200,35 @@ describe('a downloaded attachment', () => {
 
   it('opens in the browser only when its type cannot run script, and is saved as a file otherwise', async () => {
     const w = await workspace();
-    const expected: [string, string, string, string | null][] = [
-      ['report.html', 'text/html', "attachment; filename*=UTF-8''report.html", "sandbox; default-src 'none'"],
-      ['logo.svg', 'image/svg+xml', "attachment; filename*=UTF-8''logo.svg", "sandbox; default-src 'none'"],
-      ['photo.png', 'image/png', "inline; filename*=UTF-8''photo.png", null],
-      ['notes.txt', 'text/plain; charset=utf-8', "inline; filename*=UTF-8''notes.txt", null],
+    const expected: [string, string, string, 'inline' | 'attachment'][] = [
+      ['report.html', 'text/html', 'application/octet-stream', 'attachment'],
+      ['app.js', 'text/javascript', 'application/octet-stream', 'attachment'],
+      ['app.css', 'text/css', 'application/octet-stream', 'attachment'],
+      ['clip.xml', 'video/x+xml', 'application/octet-stream', 'attachment'],
+      ['track.xml', 'audio/x+xml', 'application/octet-stream', 'attachment'],
+      ['logo.svg', 'image/svg+xml', 'image/svg+xml', 'attachment'],
+      ['photo.png', 'image/png', 'image/png', 'inline'],
+      ['doc.pdf', 'application/pdf', 'application/pdf', 'inline'],
+      ['notes.txt', 'text/plain; charset=utf-8', 'text/plain; charset=utf-8', 'inline'],
+      ['quoted.txt', 'text/plain; charset="UTF-8"', 'text/plain; charset=utf-8', 'inline'],
+      ['euro.txt', 'text/plain; charset="iso-8859-15"', 'text/plain; charset=iso-8859-15', 'inline'],
+      ['mixed.txt', 'text/plain; charset=utf-8,text/html', 'text/plain', 'inline'],
+      ['inner.txt', 'text/plain; charset="utf-8,text/html"', 'text/plain', 'inline'],
+      ['plain.txt', 'text/plain;,text/html', 'text/plain', 'inline'],
+      ['list.txt', 'text/plain,text/html', 'application/octet-stream', 'attachment'],
+      ['page.txt', 'text/html,text/plain', 'application/octet-stream', 'attachment'],
     ];
-    for (const [filename, contentType, disposition, policy] of expected) {
-      const up = await upload(w, filename, contentType);
+    for (const [filename, declaredType, servedType, disposition] of expected) {
+      const up = await upload(w, filename, declaredType);
       assert.equal(up.status, 201);
       const res = await w.app.request(`/api/attachments/${up.data.attachment.id}/download`, { headers: w.as('admin') });
       assert.equal(res.status, 200);
-      assert.equal(res.headers.get('Content-Type'), contentType);
-      assert.equal(res.headers.get('Content-Disposition'), disposition);
-      assert.equal(res.headers.get('Content-Security-Policy'), policy);
-      assert.equal(res.headers.get('X-Content-Type-Options'), 'nosniff');
+      const policy = disposition === 'inline' ? null : "sandbox; default-src 'none'";
+      assert.deepEqual(
+        ['Content-Type', 'Content-Disposition', 'Content-Security-Policy', 'X-Content-Type-Options'].map((h) => res.headers.get(h)),
+        [servedType, `${disposition}; filename*=UTF-8''${filename}`, policy, 'nosniff'],
+        declaredType
+      );
     }
   });
 

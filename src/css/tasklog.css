@@ -4049,6 +4049,15 @@ dialog.lightbox-dialog::backdrop {
   text-align: center;
 }
 
+/* A share link session sees one project: no space navigation, no personal tools, and nothing it may not call. */
+body[data-share-link] .topbar-left > :not(.space-logo-btn),
+body[data-share-link] .topbar-right > :not(#link-exit-btn),
+body[data-share-link] .sidebar-footer,
+body[data-share-link] .sidebar-item[href$='/git'],
+body[data-share-link] [data-needs='member'] {
+  display: none !important;
+}
+
 /* CLI sign-in approval */
 .cli-auth-code {
   margin: 4px 0 14px;

@@ -380,7 +380,7 @@ describe('the project share entry', () => {
     try {
       const { renderProjectSettings } = await import(`${viewsPath}/settings.ts`);
       const main = window.document.querySelector('main')!;
-      await renderProjectSettings(main, 'TASK', null, 'share');
+      await renderProjectSettings(main, 'TASK', 1, null, 'share');
       const toasts = () => [...window.document.querySelectorAll('#toast-root .error')].map((t) => t.textContent);
       for (const method of ['DELETE', 'GET']) {
         failing.clear();
@@ -392,7 +392,7 @@ describe('the project share entry', () => {
       assert.deepEqual(toasts(), ['DELETE failed', 'GET failed']);
 
       failing.clear();
-      await renderProjectSettings(main, 'TASK', null, 'share');
+      await renderProjectSettings(main, 'TASK', 1, null, 'share');
       const listed = main.querySelectorAll('[data-unshare]').length;
       window.HTMLDialogElement.prototype.showModal = function () {
         this.setAttribute('open', '');

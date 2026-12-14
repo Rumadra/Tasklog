@@ -1636,6 +1636,7 @@ async function route() {
         await renderProjectSettings(
           content,
           projKey,
+          meta.project.id,
           async () => {
             const refreshed = await api(`/api/projects/${encodeURIComponent(projKey)}`);
             state.projectMeta = refreshed;

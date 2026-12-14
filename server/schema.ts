@@ -39,6 +39,7 @@ export const users = sqliteTable('users', {
   mfa_recovery_json: text(),
   mfa_last_counter: integer(),
   email_verified: integer().notNull().default(1),
+  import_staging: integer().notNull().default(0),
 });
 
 export const aiPrompts = sqliteTable('ai_prompts', {
@@ -189,6 +190,7 @@ export const spaceSettings = sqliteTable('space_settings', {
   allow_signup: integer().notNull().default(1),
   github_default_token: text().default(''),
   updated_at: text().notNull().default(now),
+  import_epoch: integer().notNull().default(0),
 });
 
 export const stars = sqliteTable('stars', {
@@ -238,6 +240,7 @@ export const projects = sqliteTable('projects', {
   created_at: text().notNull().default(now),
   updated_at: text().notNull().default(now),
   theme: text().notNull(),
+  importing: integer().notNull().default(0),
 });
 
 export const activities = sqliteTable('activities', {

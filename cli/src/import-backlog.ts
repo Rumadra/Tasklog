@@ -1,5 +1,4 @@
-import { randomBytes } from 'node:crypto';
-import { mkdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { sumBy, uniq } from 'es-toolkit';
@@ -11,7 +10,8 @@ import { VERSION } from '../../spec/version.ts';
 import { flagOn, flagValue, parseArgs } from './args.ts';
 import type { FlagSpec } from './args.ts';
 import { requireConnection } from './config.ts';
-import { ConnectionError } from './http.ts';
+import { ConnectionError, isHttpsOrLocal, isLoopback } from './http.ts';
+import { writeAtomicChunks } from './import-output.ts';
 import type { Io } from './io.ts';
 import { renderTable } from './output.ts';
 
@@ -133,8 +133,6 @@ export function redactSecret(text: string, apiKey: string): string {
   return enc === apiKey ? masked : masked.replaceAll(enc, '***');
 }
 
-const isLoopback = (h: string): boolean => h === 'localhost' || h === '127.0.0.1' || h === '[::1]';
-const isHttpsOrLocal = (url: URL): boolean => url.protocol === 'https:' || (url.protocol === 'http:' && isLoopback(url.hostname));
 const isStdHost = (h: string): boolean =>
   ['backlog.com', 'backlog.jp', 'backlogtool.com'].some((d) => h === d || h.endsWith(`.${d}`)) || isLoopback(h);
 
@@ -742,21 +740,7 @@ function serializeBundles(bundles: readonly ProjectBundle[], exportedAt: string,
 }
 
 function writeAtomicFile(outPath: string, content: string): void {
-  const resolved = path.resolve(outPath);
-  const dir = path.dirname(resolved);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(dir, `.${path.basename(resolved)}.tmp-${process.pid}-${randomBytes(8).toString('hex')}`);
-  try {
-    writeFileSync(tmpPath, `${content}\n`, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
-    renameSync(tmpPath, resolved);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch (cleanupErr) {
-      if (err instanceof Error && !err.cause) err.cause = cleanupErr;
-    }
-    throw err;
-  }
+  writeAtomicChunks(outPath, [content]);
 }
 
 function saveRecovery(bundles: readonly ProjectBundle[], exportedAt: string, origin: string, io: Io, nowMs: number): string | null {

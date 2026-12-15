@@ -164,7 +164,30 @@ BACKLOG_API_KEY=... tasklog import backlog --domain example.backlog.com --all-pr
 - スペース管理者（`admin`）以外が直接取り込む場合、新規ユーザー招待や他ユーザーの課題登録者・コメント投稿者の維持はできません（`--out` で JSON を書き出して管理者へ依頼するか、`--allow-partial` を指定して本文先頭に元の氏名を保持した状態で取り込みます）。
 - Backlog は株式会社ヌーラボの登録商標です。Tasklog は株式会社ヌーラボと提携・関係するものではありません。
 
-### 4. REST API / `tasklog` CLI を用いた投入
+### 4. Jooto からの移行
+
+Jooto の CSV、[公開 API v1](https://www.jooto.com/api/reference/request/)、[組織情報のエクスポート](https://tayori.com/q/jooto-closed/detail/1430350/)（SQLite・ZIP は実験的対応）を CLI で読み取れます。
+
+[Jooto の旧エクスポート](https://tayori.com/q/jooto-help-center/detail/1011225/)の CSV 1 ファイル、または[新エクスポート](https://tayori.com/q/jooto-help-center/detail/1011373/)のタスク CSV と任意のコメント CSV を手元の端末で変換し、**新しいプロジェクト**を作ります。リストは状態、タスクは課題、ラベルはカテゴリーになります。担当者、日付と時刻、チェックリスト、コメントも読み取ります。
+
+```bash
+# 件数、警告、接続設定がある場合はユーザーの割り当てと移行先キーも確認する
+tasklog import jooto tasks.csv --target-key SITE --dry-run
+
+# 方法 1. ログインせずに JSON を作り、プロジェクト設定 → インポート・エクスポート → JSONからインポート で取り込む
+tasklog import jooto tasks.csv --target-key SITE -o site.json
+
+# 方法 2. tasklog auth login 済みなら直接取り込む（新形式でコメント CSV もある場合）
+tasklog import jooto tasks.csv comments.csv --target-key SITE
+```
+
+- CSV は UTF-8（BOM の有無を問わず）と Shift_JIS に対応します。添付ファイル本体は含みません。旧形式ではアイテムの完了状態、コメント日時、リスト内で手動で並べた順序も復元できません。
+- 新形式の読み取りは公開されている列定義と公式テンプレートで検証しています。タスク番号がないため、コメントはリスト名とタスク名が一致する最初の課題に結び付けます。
+- 公開 API を使う場合は環境変数 `JOOTO_API_KEY` を設定し、`tasklog import jooto --api --list-projects` でプロジェクト名を調べます。例として `tasklog import jooto --api -p "サイト改修" --dry-run` で件数を確認できます。
+- 組織情報は ZIP、展開したフォルダ、または `export.sqlite` を指定します。実際の SQLite では未検証です。Node.js 22.13 以降で `tasklog import jooto export.sqlite --inspect` を実行し、対応する構成か確認してください。
+- 直接取り込む前に `--dry-run` で割り当てを確認できます。`--user-map` や再実行の扱いは [CLI の移行手順](cli/README.md#jooto-からの移行)を参照してください。
+
+### 5. REST API / `tasklog` CLI を用いた投入
 
 外部ツールや独自スクリプトからの一括登録には、[REST API](#rest-api) または [`tasklog` CLI](#tasklog-cli) を利用できます。
 

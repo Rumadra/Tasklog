@@ -37,6 +37,8 @@ export interface NotifyInput {
 }
 
 export interface NotifyAndEmailInput extends Omit<NotifyInput, 'senderId' | 'reasonFor'> {
+  /** Recoverable callers can resume the in-app activity until this fence runs immediately before mail. */
+  beforeDelivery?: () => Promise<void>;
   sender?: { id?: number | null; name?: string | null } | null;
   /** Origin of the request that triggered the notification: the links in the mail point there. */
   origin: string;
@@ -216,11 +218,13 @@ async function notifiableUserIds(
   return filterNotifiableUsers(db, { userIds: accessible, issueId, reason, reasonFor });
 }
 
-async function notifyUsers(db: D1Database, input: NotifyInput): Promise<number[]> {
+async function notifyUsers(db: D1Database, input: NotifyInput, resume = false): Promise<number[]> {
   const unique = await notifiableUserIds(db, input);
   if (unique.length === 0) return [];
   const { senderId = null, projectId = null, issueId = null, commentId = null, activityId = null, reason = 'mention', reasonFor } = input;
   const now = nowSql();
+  const resumable = resume && activityId !== null && issueId !== null;
+  const once = resumable ? 'AND NOT EXISTS (SELECT 1 FROM notifications n WHERE n.issue_id=? AND n.activity_id=? AND n.user_id=u.id)' : '';
   const res = await db.batch(
     unique.map((uid) =>
       db
@@ -235,6 +239,7 @@ async function notifyUsers(db: D1Database, input: NotifyInput): Promise<number[]
               AND (? IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id = ?))
               AND (? IS NULL OR EXISTS (SELECT 1 FROM issue_comments cm WHERE cm.id = ?))
               AND (? IS NULL OR EXISTS (SELECT 1 FROM activities a WHERE a.id = ?))
+              ${once}
            RETURNING user_id`
         )
         .bind(
@@ -256,10 +261,22 @@ async function notifyUsers(db: D1Database, input: NotifyInput): Promise<number[]
           commentId,
           commentId,
           activityId,
-          activityId
+          activityId,
+          ...(resumable ? [issueId, activityId] : [])
         )
     )
   );
+  // An earlier execution may have committed notifications but not started delivery. Recheck the
+  // currently eligible users instead of mailing everybody who once received this activity.
+  if (resumable) {
+    const rows = await db
+      .prepare(
+        'SELECT DISTINCT user_id FROM notifications WHERE issue_id=? AND activity_id=? AND user_id IN (SELECT value FROM json_each(?))'
+      )
+      .bind(issueId, activityId, JSON.stringify(unique))
+      .all<{ user_id: number }>();
+    return rows.results.map((row) => row.user_id);
+  }
   return res.flatMap((r) => (r.results as { user_id: number }[]).map((row) => row.user_id));
 }
 
@@ -285,7 +302,8 @@ export async function notifyUsersAndEmail(
   input: NotifyAndEmailInput
 ): Promise<NotificationEmailOutcome[]> {
   const targets = notificationTargets(input);
-  const recipients = await notifyUsers(env.DB, targets);
+  const { beforeDelivery, projectId = null, issueId = null, excludeGuests = false } = targets;
+  const recipients = await notifyUsers(env.DB, targets, Boolean(beforeDelivery));
   const { sender, origin, issueKey = '', summary = '', description = '', commentText = '', changes = [], reason, reasonFor } = targets;
   const ids = recipients.filter((id) => id !== sender?.id);
   if (!ids.length) return [];
@@ -301,29 +319,53 @@ export async function notifyUsersAndEmail(
     );
     const [activeRecipients, org] = await env.DB.batch([active.statement, env.DB.prepare('SELECT * FROM org_settings WHERE id = 1')]);
     const mailOrg = (org.results[0] as import('./types.ts').OrgSettingsRow | undefined) ?? null;
+    let subscribers = active.rows(activeRecipients).filter((u) => u.email && u.email_notifications !== 0);
+    if (subscribers.length && beforeDelivery) {
+      await beforeDelivery();
+      // Membership and mail settings can change while a recoverable sender
+      // waits for its delivery claim. Never expand the original recipient set.
+      const eligible = await env.DB.prepare(
+        `SELECT u.id,u.email,u.email_notifications FROM users u
+          WHERE u.id IN (SELECT value FROM json_each(?)) AND u.status='active' AND u.import_staging=0
+            AND u.email_notifications<>0 AND u.email<>''
+            AND (? IS NULL OR u.role='admin' OR EXISTS(SELECT 1 FROM project_members pm
+              WHERE pm.project_id=? AND pm.user_id=u.id AND (?=0 OR pm.role<>'guest')))
+            AND (?=0 OR u.role<>'guest')
+            AND (? IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id=? AND i.project_id=?))`
+      )
+        .bind(
+          JSON.stringify(subscribers.map((u) => u.id)),
+          projectId,
+          projectId,
+          Number(excludeGuests),
+          Number(excludeGuests),
+          issueId,
+          issueId,
+          projectId
+        )
+        .all<(typeof subscribers)[number]>();
+      subscribers = eligible.results;
+    }
     return Promise.all(
-      active
-        .rows(activeRecipients)
-        .filter((u) => u.email && u.email_notifications !== 0)
-        .map(async (u) => {
-          const outcome = await sendNotificationEmail(
-            env,
-            env.DB,
-            {
-              toEmail: u.email,
-              origin,
-              issueKey,
-              summary,
-              description,
-              commentText,
-              changes,
-              actorName: sender?.name || 'Tasklog',
-              reason: reasonFor(u.id) ?? reason,
-            },
-            mailOrg
-          );
-          return { userId: u.id, ...outcome };
-        })
+      subscribers.map(async (u) => ({
+        userId: u.id,
+        ...(await sendNotificationEmail(
+          env,
+          env.DB,
+          {
+            toEmail: u.email,
+            origin,
+            issueKey,
+            summary,
+            description,
+            commentText,
+            changes,
+            actorName: sender?.name || 'Tasklog',
+            reason: reasonFor(u.id) ?? reason,
+          },
+          mailOrg
+        )),
+      }))
     );
   })();
 

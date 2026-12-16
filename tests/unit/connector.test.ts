@@ -98,6 +98,90 @@ function beforeWrite(db: D1Database, pattern: RegExp, change: () => void) {
 }
 
 describe('Tasklog AI connections', () => {
+  it('requires separate diagram consent and checks every diagram against current project access', async () => {
+    const h = await setup();
+    const names = async (client: Awaited<ReturnType<typeof h.connect>>) =>
+      (await client.call('tools/list')).data.result.tools.map((tool: { name: string }) => tool.name) as string[];
+    const both = { diagrams: true, diagramsWrite: true };
+    const disabled = await h.connect(true, true, both);
+    assert.ok(!(await names(disabled)).includes('list_diagrams'));
+    Object.assign(h.env, { DIAGRAMS_MODE: 'single' });
+    const existing = await h.connect(true, true, fullAccess);
+    assert.ok(!(await names(existing)).includes('list_diagrams'));
+    const writeOnly = await h.connect(false, false, { diagramsWrite: true });
+    assert.ok(!(await names(writeOnly)).includes('create_diagram'));
+    const reader = await h.connect(false, false, { diagrams: true });
+    const readerTools = await names(reader);
+    assert.ok(readerTools.includes('list_diagrams'));
+    assert.ok(!readerTools.includes('update_diagram') && !readerTools.includes('create_diagram'));
+    const client = await h.connect(false, false, both);
+    const definition = (await client.call('tools/list')).data.result.tools.find((t: { name: string }) => t.name === 'create_diagram');
+    assert.deepEqual(definition.inputSchema.required.sort(), ['project_id', 'title']);
+    assert.ok(!('personal' in definition.inputSchema.properties) && !('space_id' in definition.inputSchema.properties));
+    const catalog = await reader.tool('list_diagram_templates', { premium: true, limit: 4 });
+    assert.equal(catalog.total, 27);
+    assert.equal(catalog.next_offset, 4);
+    const template = await reader.tool('get_diagram_template', { template: 'okr' });
+    assert.equal(template.id, 'okr');
+    const args = {
+      project_id: 1,
+      title: '次の四半期',
+      template_id: 'okr',
+      values: { [template.fields[0].key]: '初回体験の改善' },
+      request_id: crypto.randomUUID(),
+    };
+    await client.rejected('create_diagram', { ...args, project_id: 2 });
+    await client.rejected('create_diagram', { ...args, personal: true });
+    await client.rejected('list_diagrams', {});
+    await client.rejected('list_diagrams', { project_id: 2 });
+    const saved = await client.tool('create_diagram', args);
+    const diagram = saved.diagram.id as string;
+    assert.equal(saved.diagram.project_id, 1);
+    assert.equal((await client.tool('create_diagram', args)).diagram.id, diagram);
+    await client.rejected('create_diagram', { ...args, title: '別の作成依頼' });
+    assert.equal((await reader.tool('list_diagrams', { project_id: 1 })).items[0].id, diagram);
+    const current = await reader.tool('get_diagram_content', { diagram });
+    assert.equal(current.head, 1);
+    assert.equal(current.pages.length, 1);
+    const target = current.items.find((e: { text?: string }) => e.text === '初回体験の改善');
+    assert.ok(target);
+    const update = {
+      diagram,
+      base_rev: current.head,
+      epoch: current.epoch,
+      expected_updated_at: current.updated_at,
+      changes: { [target.id]: '初回設定の短縮' },
+      append_template: 'kpt',
+      request_id: crypto.randomUUID(),
+    };
+    assert.equal((await client.tool('update_diagram', update)).rev, 2);
+    assert.equal((await client.tool('update_diagram', update)).rev, 2);
+    await client.rejected('update_diagram', { ...update, request_id: crypto.randomUUID() });
+    const result = await reader.tool('get_diagram_content', { diagram });
+    assert.equal(result.pages.length, 2);
+    assert.equal(result.items.find((e: { id: string }) => e.id === target.id).text, '初回設定の短縮');
+    assert.equal((await reader.tool('diagram_revisions', { diagram })).items.length, 2);
+    assert.equal((await reader.tool('get_diagram', { diagram })).diagram.id, diagram);
+    for (const dest of [{ personal: true }, { project_id: 2 }]) {
+      const local = await h.post(
+        '/api/diagrams/compose',
+        { ...dest, title: '共有していない図', template_id: 'kpt' },
+        { ...h.headers, 'Idempotency-Key': crypto.randomUUID() }
+      );
+      assert.equal(local.status, 201);
+      const hidden = local.data.diagram.id;
+      for (const op of ['get_diagram', 'get_diagram_content', 'diagram_revisions']) await client.rejected(op, { diagram: hidden });
+      await client.rejected('update_diagram', {
+        ...update,
+        diagram: hidden,
+        request_id: crypto.randomUUID(),
+        expected_updated_at: local.data.diagram.updated_at,
+      });
+    }
+    assert.equal((await reader.tool('list_diagrams', { project_id: 1 })).items.length, 1);
+    Object.assign(h.env, { DIAGRAMS_MODE: 'off' });
+    assert.ok(!(await names(client)).includes('get_diagram_content'));
+  });
   it('discovers the server, limits clients and requires explicit browser consent and a matching PKCE exchange', async () => {
     const h = await setup();
     const init = await h.post(mcp, { jsonrpc, id: 1, method: 'initialize' }, h.headers);
@@ -674,6 +758,55 @@ describe('Tasklog AI connections', () => {
         'issue.commented',
         'issue.updated',
       ]);
+    } finally {
+      globalThis.fetch = original;
+    }
+  });
+
+  it('delivers one creation event for a diagram issue only after its link and receipt commit', async () => {
+    const h = await setup();
+    Object.assign(h.env, { DIAGRAMS_MODE: 'single' });
+    h.sqlite.exec(`
+      INSERT INTO diagram_spaces(id,kind,name,project_id) VALUES('s_1','project','開発',1);
+      INSERT INTO diagrams(id,space_id,title,format,head) VALUES('d_1','s_1','受付','scene',1);
+      INSERT INTO diagram_revisions(diagram_id,rev,request_id,request_hash,source_key,manifest_key,sha256,purpose)
+        VALUES('d_1',1,'req','hash','source','manifest','hash','manual');
+      INSERT INTO diagram_anchors(diagram_id,id,target_json,created_rev) VALUES('d_1','whole','{"kind":"whole"}',1);
+    `);
+    const { call } = await h.connect();
+    const headers = { ...h.headers, 'Idempotency-Key': crypto.randomUUID() };
+    const create = () => h.post('/api/diagrams/d_1/issues', { anchor_id: 'whole', issue: { summary: '受付の確認' } }, headers);
+    const received: string[] = [];
+    const original = globalThis.fetch;
+    globalThis.fetch = Object.assign(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      assert.ok(typeof init?.body === 'string');
+      const event = JSON.parse(init.body);
+      if (event.challenge) return Response.json({ challenge: event.challenge });
+      const committed = h.sqlite
+        .prepare(
+          `SELECT l.id FROM diagram_issue_links l
+        JOIN issues i ON i.id=l.issue_id JOIN diagram_requests r ON r.op='diagram.issue' AND r.actor_id=l.created_by
+          AND json_extract(r.result_json,'$.link_id')=l.id AND json_extract(r.result_json,'$.issue_id')=i.id
+        WHERE i.issue_key=? AND l.diagram_id='d_1' AND r.request_id=?`
+        )
+        .get(event.data.issue_key, headers['Idempotency-Key']);
+      assert.ok(committed, 'delivery requires the matching link and request receipt');
+      received.push(event.data.issue_key);
+      return new Response(null, { status: 204 });
+    }, original);
+    try {
+      const delivery = { mode: 'webhook', url: callback, secret: secret() };
+      assert.ok((await call('events/subscribe', { name: 'issue.created', arguments: { project: 'TASK' }, delivery })).data.result.id);
+      h.sqlite.exec("CREATE TEMP TRIGGER reject_receipt BEFORE INSERT ON diagram_requests BEGIN SELECT RAISE(ABORT, 'rejected'); END;");
+      assert.equal((await create()).status, 500);
+      assert.equal(h.sqlite.prepare('SELECT 1 FROM mcp_deliveries').get(), undefined);
+      assert.deepEqual(received, []);
+      h.sqlite.exec('DROP TRIGGER reject_receipt');
+      const saved = await create();
+      assert.equal(saved.status, 201);
+      assert.deepEqual(received, [saved.data.issue.issue_key]);
+      assert.deepEqual((await create()).data, saved.data);
+      assert.equal(received.length, 1);
     } finally {
       globalThis.fetch = original;
     }

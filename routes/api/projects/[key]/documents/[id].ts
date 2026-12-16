@@ -1,6 +1,7 @@
 import { and, eq, getTableColumns, notExists } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { apiContext, apiNotFound, digitsParam } from '#server/context.ts';
+import { refreshDiagramMentions } from '#server/diagrams/mentions.ts';
 import { deleteAsGuest, parentProblem } from '#server/documents.ts';
 import { asText, conflict, error, json, nextUpdatedAt, parseBody } from '#server/http.ts';
 import { pruneProjectDocumentSearchIndex, upsertSearchIndex } from '#server/jp-search.ts';
@@ -97,6 +98,8 @@ export const PATCH = defineHandler(async (c) => {
     body: updated.content || '',
     updatedAt: updated.updated_at,
   });
+  if (body.content !== undefined)
+    await refreshDiagramMentions(env, 'document', docId, user.id, new URL(request.url).origin, updated.content ?? '');
   return json({ document: updated });
 });
 

@@ -125,11 +125,16 @@ export async function fetchFrom(
 export function httpTransport(connection: Connection, options?: { sameOriginOnly?: boolean }): Transport {
   return async (request) => {
     const query = new URLSearchParams(request.query).toString();
-    const init: RequestInit = { method: request.method, headers: { Accept: 'application/json' }, signal: request.signal };
-    if (request.body) {
-      init.headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
-      init.body = JSON.stringify(request.body);
-    }
+    const init: RequestInit = {
+      method: request.method,
+      headers: {
+        Accept: 'application/json',
+        ...(request.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(request.idempotencyKey ? { 'Idempotency-Key': request.idempotencyKey } : {}),
+      },
+      signal: request.signal,
+    };
+    if (request.body) init.body = JSON.stringify(request.body);
     const response = await fetchFrom(connection, query ? `${request.path}?${query}` : request.path, init, options);
     const text = await response.text().catch((err: unknown) => {
       throw new ConnectionError(new URL(connection.url).origin, err);

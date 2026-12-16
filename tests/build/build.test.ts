@@ -2,6 +2,7 @@ import { beforeAll, describe, it, setDefaultTimeout } from 'bun:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import installer from '../../deploy/cloudflare/package.json' with { type: 'json' };
 import template from '../../deploy/cloudflare/wrangler.json' with { type: 'json' };
 import { OPERATIONS } from '../../spec/operations.ts';
@@ -53,14 +54,56 @@ describe('production build', () => {
     assert.ok((script.headers.get('Content-Type') ?? '').includes('javascript'));
   });
 
-  it('downloads the Mermaid renderer only when a page asks for it', async () => {
+  it('keeps Mermaid and diagram tools out of the normal issue view download', async () => {
     type Chunk = { imports?: string[]; dynamicImports?: string[] };
     const manifest = await (await fetch(`${baseUrl}/.vite/manifest.json`)).json<Record<string, Chunk>>();
-    const loaded = new Set(['index.html', 'src/markdown.ts']);
+    const loaded = new Set(['index.html', 'src/markdown.ts', 'src/views/issue-detail.ts']);
     for (const key of loaded) for (const dep of manifest[key].imports ?? []) loaded.add(dep);
-    const eagerMermaid = [...loaded].filter((key) => key.includes('mermaid'));
-    assert.deepEqual(eagerMermaid, []);
-    assert.deepEqual(manifest['src/markdown.ts'].dynamicImports, ['src/mermaid-diagram.ts']);
+    const eagerDiagrams = [...loaded].filter(
+      (key) => key.includes('mermaid') || key.startsWith('src/diagrams/') || key.startsWith('src/views/diagrams')
+    );
+    assert.deepEqual(eagerDiagrams, []);
+    assert.ok(manifest['src/markdown.ts'].dynamicImports?.includes('src/mermaid-diagram.ts'));
+    assert.ok(manifest['src/markdown.ts'].dynamicImports?.includes('src/diagrams/embeds.ts'));
+    assert.ok(manifest['src/markdown.ts'].dynamicImports?.includes('src/diagrams/picker.ts'));
+    assert.ok(manifest['src/views/diagrams.ts'].dynamicImports?.includes('src/diagrams/editor.ts'));
+  });
+
+  it('loads the icon fonts when an embedded preview is opened without visiting the board', async () => {
+    type Chunk = { imports?: string[]; css?: string[] };
+    const manifest = await (await fetch(baseUrl + '/.vite/manifest.json')).json<Record<string, Chunk>>();
+    const loaded = new Set(['src/diagrams/revision-preview.ts']);
+    for (const key of loaded) for (const dep of manifest[key].imports ?? []) loaded.add(dep);
+    assert.ok(!loaded.has('src/views/diagrams.ts'));
+    const styles = [...loaded].flatMap((key) => manifest[key].css ?? []);
+    const css = (await Promise.all(styles.map(async (path) => (await fetch(baseUrl + '/' + path)).text()))).join('');
+    for (const pack of ['mdi', 'tabler', 'bi', 'simple']) assert.ok(css.includes('Tasklog-' + pack));
+  });
+
+  it('loads optional layouts only on demand, within the combined 4 KiB gzip budget', async () => {
+    type Chunk = { file: string; imports?: string[]; dynamicImports?: string[] };
+    const manifest = await (await fetch(`${baseUrl}/.vite/manifest.json`)).json<Record<string, Chunk>>();
+    const editor = 'src/diagrams/editor.ts';
+    const loaded = new Set([editor]);
+    for (const key of loaded) for (const dep of manifest[key].imports ?? []) loaded.add(dep);
+    const basic = 'src/diagrams/layout.ts',
+      mind = 'src/diagrams/layout-mindmap.ts';
+    const extensions = new Set([basic, mind]);
+    for (const key of extensions) {
+      assert.ok(!loaded.has(key));
+      assert.ok(manifest[editor].dynamicImports?.includes(key));
+    }
+    const basicImports = new Set([basic]);
+    for (const file of basicImports) for (const dep of manifest[file].imports ?? []) basicImports.add(dep);
+    assert.ok(!basicImports.has(mind));
+    let bytes = 0;
+    for (const key of extensions) {
+      const response = await fetch(`${baseUrl}/${manifest[key].file}`);
+      assert.equal(response.status, 200);
+      bytes += gzipSync(new Uint8Array(await response.arrayBuffer())).length;
+      for (const dep of manifest[key].imports ?? []) if (!loaded.has(dep)) extensions.add(dep);
+    }
+    assert.ok(bytes <= 4096, `Optional layout chunks: ${bytes} bytes gzipped`);
   });
 
   it('falls back to the SPA shell for page URLs and runs the API worker', async () => {

@@ -4,7 +4,7 @@ import { RpcError } from '../../spec/mcp.ts';
 import { recordAuditLog } from '../audit.ts';
 import { randomHex } from '../auth.ts';
 import type { BackgroundContext } from '../db.ts';
-import { orm } from '../orm.ts';
+import { orm, rawBatchItem } from '../orm.ts';
 import { mcpDeliveries } from '../schema.ts';
 import { consumeRateLimit } from '../rate-limit.ts';
 import type { AuthUser } from '../types.ts';
@@ -140,15 +140,9 @@ export interface QueuedEvent {
   count: number;
 }
 
-// Select recipients in the very same transaction as the change, under the same write condition.
-export async function commitIssueChange<const T extends readonly [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]>(
-  env: EventEnv,
-  change: Change | undefined,
-  writes: T,
-  guard: SQL = sql`1`
-): Promise<{ results: BatchResponse<T>; queued?: QueuedEvent }> {
+function prepareIssueEvent(env: EventEnv, change: Change | undefined, guard: SQL = sql`1`) {
+  if (!change || !configured(env) || !eventOrigins(env).length) return;
   const db = orm(env.DB);
-  if (!change || !configured(env) || !eventOrigins(env).length) return { results: await db.batch(writes) };
   const { projectId, event, actor, payload } = change;
   // Creation can wake the originating assistant. Only suppress its own replies and edits.
   const skipGrant = event === 'issue.created' ? null : actor?.connector?.grantId;
@@ -168,8 +162,33 @@ export async function commitIssueChange<const T extends readonly [BatchItem<'sql
     FROM mcp_subscriptions s JOIN projects p ON p.id=s.project_id JOIN mcp_grants g ON g.id=s.grant_id
     WHERE s.project_id=${projectId} AND s.name=${event} AND s.expires_at>${timestamp.getTime()}
       AND s.grant_id IS NOT ${skipGrant ?? null} AND ${guard}`);
-  const [deliveries, ...results] = await db.batch([insert, ...writes]);
-  return { results, queued: { eventId, count: deliveries.meta.changes } };
+  return { insert, eventId };
+}
+
+// Select recipients in the very same transaction as the change, under the same write condition.
+export async function commitIssueChange<const T extends readonly [BatchItem<'sqlite'>, ...BatchItem<'sqlite'>[]]>(
+  env: EventEnv,
+  change: Change | undefined,
+  writes: T,
+  guard?: SQL
+): Promise<{ results: BatchResponse<T>; queued?: QueuedEvent }> {
+  const db = orm(env.DB);
+  const event = prepareIssueEvent(env, change, guard);
+  if (!event) return { results: await db.batch(writes) };
+  const [deliveries, ...results] = await db.batch([event.insert, ...writes]);
+  return { results, queued: { eventId: event.eventId, count: deliveries.meta.changes } };
+}
+
+/** Issue creation also batches prepared D1 statements for people, diagram links and the request receipt. */
+export async function commitRawIssueChange(
+  env: EventEnv,
+  change: Change,
+  writes: D1PreparedStatement[]
+): Promise<{ results: D1Result[]; queued?: QueuedEvent }> {
+  const event = prepareIssueEvent(env, change);
+  if (!event) return { results: await env.DB.batch(writes) };
+  const [deliveries, ...results] = await env.DB.batch([rawBatchItem(env.DB, event.insert).statement, ...writes]);
+  return { results, queued: { eventId: event.eventId, count: deliveries.meta.changes } };
 }
 
 export function dispatchEvents(env: EventEnv, ctx: BackgroundContext, queued?: QueuedEvent) {

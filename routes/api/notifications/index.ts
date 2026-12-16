@@ -4,9 +4,9 @@ import { requireAuth } from '#server/auth.ts';
 import { error, json } from '#server/http.ts';
 import { parseNotificationTab } from '#server/notification-prefs.ts';
 import { orm, rawBatchItem } from '#server/orm.ts';
+import { visibleNotifications } from '#server/projects.ts';
 import { userNotificationPrefs as prefs } from '#server/schema.ts';
 import type { NotificationMode, NotificationRow } from '#server/types.ts';
-import { notificationScope } from '#server/users.ts';
 
 type NotificationListRow = NotificationRow & {
   project_key: string | null;
@@ -35,7 +35,7 @@ export const GET = defineHandler(async (c) => {
     return error('tab は active, snoozed, mentions のいずれかを指定してください', 400, 'INVALID_QUERY');
   }
 
-  const { sql: scope, params } = notificationScope(user);
+  const { sql: scope, params } = visibleNotifications(user);
   const activeFilter = "(ns.snoozed_until IS NULL OR ns.snoozed_until <= datetime('now'))";
   const snoozedFilter = "ns.snoozed_until IS NOT NULL AND ns.snoozed_until > datetime('now')";
 

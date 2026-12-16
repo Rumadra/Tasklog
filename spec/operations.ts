@@ -143,6 +143,7 @@ const op = (method: Method, id: string, path: string, summary: string, extra?: O
   path,
   summary,
   access: 'user',
+  ...(id.startsWith('diagram.') && method !== 'GET' && id !== 'diagram.resolve' ? { idempotencyKey: true } : undefined),
   ...(method === 'DELETE' ? { destructive: true } : undefined),
   ...extra,
 });
@@ -160,7 +161,332 @@ const section = (id: string, title: string, description: string, ops: SectionOp[
   ops: ops.map((item): Operation => ({ group: id, ...item })),
 });
 
+const DIAGRAM = '/api/diagrams/{diagram}';
+const DIAGRAM_PARAMS: Fields = { diagram: reqStr('図のID') };
+
+const diagramPage = obj(
+  '独自ページ {name, elements}。例 {"name":"開始","elements":[{"id":"e_start","kind":"rect","box":[0,0,160,64],"text":"開始"}]}。画像は追加できません'
+);
+const templateValues = obj('テンプレートの fields のキーを指定して文字を差し替える。例 {"t1":"今月の目標"}');
+
 const SECTIONS = [
+  section('diagram', '作図・テンプレート', '図の閲覧、テンプレート検索、作成と編集。作成・更新時は Idempotency-Key に UUID を指定する。', [
+    get('diagram.updates', '/api/diagrams/updates', '購読中の図の未読更新を確認する', { access: 'session' }),
+    put('diagram.subscription', DIAGRAM + '/subscription', '図の更新購読を設定する', {
+      access: 'session',
+      params: DIAGRAM_PARAMS,
+      body: { subscribed: bool('購読する。false は解除', { required: true }) },
+    }),
+    patch('diagram.updatesRead', DIAGRAM + '/subscription', '購読中の図の指定版までを既読にする', {
+      access: 'session',
+      params: DIAGRAM_PARAMS,
+      body: { through_rev: reqInt('既読にする確定版') },
+    }),
+    post('diagram.reserve', '/api/diagrams', '図の下書きIDを発行する', {
+      body: {
+        title: reqStr('図の名前'),
+        format: str('形式', { enum: ['scene', 'mermaid', 'drawio'] }),
+        personal: bool('個人用'),
+        space_id: str('共有先ID'),
+        project_id: int('プロジェクトID'),
+        write_mode: str('保存方式'),
+      },
+    }),
+    post('diagram.resolve', '/api/diagrams/resolve', '閲覧可能な図の表示情報を最大50件解決する', {
+      body: { items: f('object[]', '図ID・アンカー・版の参照', { required: true }) },
+    }),
+    get('diagram.spaceList', '/api/diagram-spaces', '閲覧可能な図の共有先を一覧する', {
+      query: { copy_targets: int('1で複製可能なプロジェクトも含める') },
+    }),
+    post('diagram.spaceCreate', '/api/diagram-spaces', 'チーム用の図スペースを作成する', { body: { name: reqStr('スペース名') } }),
+    patch('diagram.spaceTransfer', '/api/diagram-spaces/{space}', '図スペースの所有者を変更する', {
+      params: { space: reqStr('スペースID') },
+      body: {
+        owner_id: reqInt('新しい所有者のID'),
+        kind: str('個人用からチーム用に変更する場合の形式'),
+        confirm_transfer: bool('所有権の移転を確認する'),
+      },
+    }),
+    get('diagram.projectList', PJ + '/diagrams', 'プロジェクトの図を一覧する', {
+      params: P,
+      query: { cursor: str('続きのカーソル'), limit: int('件数上限') },
+      cli: 'diagram project-list',
+      tool: 'tasklog_project_diagrams',
+    }),
+    patch('diagram.configure', DIAGRAM, '図の名前・アーカイブ・編集モード・投票設定を更新する', {
+      params: DIAGRAM_PARAMS,
+      body: {
+        title: str('名前'),
+        archived: bool('アーカイブ'),
+        voting_enabled: bool('共有図で投票を使う（管理者のみ、初期値はオフ）'),
+        expected_updated_at: str('設定を開いたときの図の更新時刻'),
+        write_mode: str('保存方式'),
+        base_rev: int('保存済みの最新版'),
+        epoch: int('編集世代'),
+      },
+    }),
+    post('diagram.blobUpload', DIAGRAM + '/blobs', 'ハッシュ付きの原本・PNG・素材・表示情報をアップロードする', {
+      description: 'ボディは用途に応じたバイナリ。図の更新系リクエストは Idempotency-Key に UUID を指定する。',
+      params: DIAGRAM_PARAMS,
+      binaryBody: true,
+      query: { purpose: reqStr('source、preview、asset、manifest'), sha256: reqStr('64桁のSHA-256') },
+    }),
+    post('diagram.save', DIAGRAM + '/revisions', '図の版を確定する', {
+      description:
+        'アップロード済みのIDをJSONで指定する。合計4 MiB以下なら、同じJSONをmetadataに、原本・表示情報・プレビューを各IDのフィールドに入れたmultipart/form-dataでも保存できる。画像素材は先にアップロードする。',
+      params: DIAGRAM_PARAMS,
+      body: {
+        base_rev: reqInt('編集を始めた版'),
+        epoch: reqInt('編集世代'),
+        source_blob: reqStr('原本ID'),
+        manifest_blob: reqStr('表示情報ID'),
+        purpose: reqStr('保存種別'),
+        title: str('図の名前'),
+      },
+    }),
+    get('diagram.blob', DIAGRAM + '/revisions/{rev}/blobs/{blob}', '指定版に含まれるデータを権限に応じて取得する', {
+      params: { ...DIAGRAM_PARAMS, rev: reqInt('版番号'), blob: reqStr('データID') },
+      produces: 'application/octet-stream',
+    }),
+    post('diagram.restore', DIAGRAM + '/restore', '以前の版を新しい版として復元する', {
+      params: DIAGRAM_PARAMS,
+      body: { base_rev: reqInt('現在版'), from_rev: reqInt('復元元の版'), epoch: int('復元前の編集世代') },
+    }),
+    post('diagram.copy', DIAGRAM + '/copy', '図を別の原本として複製する', {
+      description: '202 で pending が true の間は同じ Idempotency-Key と本文を再送します。201 で複製が確定します。',
+      params: DIAGRAM_PARAMS,
+      body: {
+        rev: reqInt('版'),
+        title: reqStr('新しい図の名前'),
+        destination_space_id: str('複製先のID'),
+        destination_project_id: int('複製先のプロジェクトID'),
+      },
+    }),
+    post('diagram.anchor', DIAGRAM + '/anchors', 'ページ・要素・範囲の参照を確定する', {
+      params: DIAGRAM_PARAMS,
+      body: { rev: reqInt('版'), target: obj('参照対象', { required: true }) },
+    }),
+    get('diagram.backlinks', DIAGRAM + '/backlinks', '図の参照元を一覧する', { params: DIAGRAM_PARAMS }),
+    get('diagram.issueRefs', ISS + '/diagrams', '課題本文とコメントの図参照、明示リンクを取得する', { params: IS }),
+    get('diagram.linkCandidates', DIAGRAM + '/links', '図に紐付けられる課題を検索する', {
+      description:
+        '編集者向け。プロジェクトの図は同じプロジェクトに限定し、個人図とチームの図は自分が編集できるプロジェクトを対象にします。1回に8件まで返します。',
+      params: DIAGRAM_PARAMS,
+      query: { q: str('課題キーまたは件名の一部。省略時は更新順'), offset: int('続きの next_offset') },
+      list: ls('items', 'issue_key', 'summary', 'project_name', 'status_name'),
+    }),
+    post('diagram.link', DIAGRAM + '/links', '図と既存の課題を関連付ける', {
+      params: DIAGRAM_PARAMS,
+      body: { anchor_id: reqStr('対象ID'), issue_id: reqInt('課題ID'), role: reqStr('関連の種類') },
+    }),
+    patch('diagram.reassign', DIAGRAM + '/links/{link}', '明示した課題リンクだけの位置を再指定する', {
+      params: { ...DIAGRAM_PARAMS, link: reqStr('関連ID') },
+      body: {
+        from_anchor_id: reqStr('変更前の対象ID'),
+        anchor_id: reqStr('選択した位置の対象ID'),
+        rev: reqInt('表示中の最新版'),
+        epoch: reqInt('編集世代'),
+      },
+    }),
+    del('diagram.unlink', DIAGRAM + '/links/{link}', '図と課題の関連付けを解除する', {
+      params: { ...DIAGRAM_PARAMS, link: reqStr('関連ID') },
+    }),
+    get('diagram.votes', DIAGRAM + '/revisions/{rev}/votes/{anchor}', '投票が有効な共有図の指定版・アンカーの票数を取得する', {
+      access: 'session',
+      params: { ...DIAGRAM_PARAMS, rev: reqInt('版番号'), anchor: reqStr('図の対象ID') },
+    }),
+    put('diagram.vote', DIAGRAM + '/revisions/{rev}/votes/{anchor}', '投票が有効な共有図の指定版で自分の投票を設定する', {
+      access: 'session',
+      params: { ...DIAGRAM_PARAMS, rev: reqInt('版番号'), anchor: reqStr('図の対象ID') },
+      body: { voted: bool('投票する。false は取消', { required: true }) },
+    }),
+    get('diagram.threads', DIAGRAM + '/threads', '図に付いた指摘を一覧する', {
+      params: DIAGRAM_PARAMS,
+      query: {
+        anchor_id: str('図の対象ID'),
+        unresolved: int('未解決の指摘だけを取得する場合は 1'),
+        before_message: str('以前の返信を取得するための next_before_message'),
+      },
+    }),
+    post('diagram.threadCreate', DIAGRAM + '/threads', '図の版に指摘を付ける', {
+      params: DIAGRAM_PARAMS,
+      body: { rev: reqInt('版'), anchor_id: reqStr('対象ID'), body: reqStr('内容') },
+    }),
+    post('diagram.threadReply', DIAGRAM + '/threads/{thread}/messages', '指摘に返信する', {
+      params: { ...DIAGRAM_PARAMS, thread: reqStr('指摘ID') },
+      body: { body: reqStr('返信') },
+    }),
+    patch('diagram.threadStatus', DIAGRAM + '/threads/{thread}', '図の指摘を解決または再開する', {
+      params: { ...DIAGRAM_PARAMS, thread: reqStr('指摘ID') },
+      body: { resolved: bool('解決済みにする', { required: true }) },
+    }),
+    put('diagram.member', '/api/diagram-spaces/{space}/members/{user}', '図スペースのメンバー権限を設定する', {
+      params: { space: reqStr('共有スペースID'), user: reqInt('ユーザーID') },
+      body: { role: reqStr('権限') },
+    }),
+    del('diagram.memberRemove', '/api/diagram-spaces/{space}/members/{user}', '図スペースの共有権限を解除する', {
+      params: { space: reqStr('共有スペースID'), user: reqInt('ユーザーID') },
+    }),
+    get('diagram.drawioEditor', DIAGRAM + '/drawio-editor', 'draw.io の外部編集の同意画面を開く', {
+      access: 'session',
+      params: DIAGRAM_PARAMS,
+      produces: 'text/html',
+      description: '管理者が外部編集を許可した環境で、原本の取得権・編集権を持つ利用者だけが開ける専用画面。',
+    }),
+    get('diagram.room', DIAGRAM + '/room', '図の共同編集室へ WebSocket 接続する', { access: 'session', params: DIAGRAM_PARAMS }),
+    post('diagram.roomPreview', DIAGRAM + '/preview', '確定版のプレビューを登録する', {
+      description:
+        'アップロード済みのIDをJSONで指定する。合計4 MiB以下なら、同じJSONをmetadataに、表示情報とプレビューを各IDのフィールドに入れたmultipart/form-dataでも登録できる。',
+      params: DIAGRAM_PARAMS,
+      body: {
+        rev: reqInt('版'),
+        through_seq: reqInt('共同編集の確定更新番号。単独編集は null', { nullable: true }),
+        source_sha256: reqStr('原本のSHA-256'),
+        manifest_blob: reqStr('表示情報ID'),
+      },
+    }),
+    get('diagram.crops', DIAGRAM + '/public-crops', '明示的に公開した図の切り抜きを確認する', {
+      params: DIAGRAM_PARAMS,
+    }),
+    post('diagram.cropPublish', DIAGRAM + '/public-crops', '固定版の切り抜きを選択した共有リンクに追加する', {
+      params: DIAGRAM_PARAMS,
+
+      body: {
+        rev: reqInt('固定する版番号'),
+        page_id: reqStr('ページID'),
+        region: f('number[]', '図座標の x、y、幅、高さ', { required: true, length: 4 }),
+        share: obj('確認済みの共有リンク', { required: true }),
+        confirmed: bool('公開範囲の確認。公開するには true を指定', { required: true }),
+      },
+    }),
+    del('diagram.cropRevoke', DIAGRAM + '/public-crops/{crop}', '図の切り抜きの公開を止める', {
+      params: { ...DIAGRAM_PARAMS, crop: reqStr('切り抜きID') },
+    }),
+    get('diagram.publicIssueCrop', '/api/share/{token}/diagram-crops/{crop}', '課題共有リンクで明示された切り抜きを画像で読む', {
+      params: { token: reqStr('公開リンクのトークン'), crop: reqStr('切り抜きID') },
+      access: 'token',
+      produces: 'image/png',
+    }),
+    get('diagram.publicProjectCrop', '/api/share/project/diagram-crops/{crop}', '認証済みプロジェクト共有で明示された図の切り抜きを読む', {
+      params: { crop: reqStr('切り抜きID') },
+      access: 'project-share',
+      produces: 'image/png',
+    }),
+    post('diagram.issueCreate', DIAGRAM + '/issues', '図の対象から関連する課題を作成する', {
+      params: DIAGRAM_PARAMS,
+      body: {
+        anchor_id: reqStr('図の対象ID'),
+        rev: int('図形を確認した確定版。指定時は最新版の図形のみ起票可能'),
+        role: str('関連の種類。省略時は work', { enum: ['work', 'bug', 'review', 'test'] }),
+        embed: bool('詳細に図を挿入する'),
+        issue: obj('課題の内容。issue.summary は必須。親課題は同じプロジェクトの parent_issue_key または parent_issue_id で指定', {
+          required: true,
+          properties: { summary: reqStr('課題の件名') },
+        }),
+      },
+    }),
+    get('diagram.templates', '/api/diagrams/templates', '作図テンプレートを用途やキーワードで検索する。プレミアムも全て利用可能', {
+      cli: 'diagram templates',
+      tool: 'tasklog_list_diagram_templates',
+      query: {
+        q: str('用途、名前、略称'),
+        category: str('categories のいずれか'),
+        premium: bool('プレミアムだけを検索'),
+        offset: int('先頭は 0。続きは next_offset'),
+        limit: int('件数上限。既定 30、最大 100'),
+      },
+      list: ls('items', 'id', 'name', 'category', 'premium', 'description'),
+    }),
+    get(
+      'diagram.template',
+      '/api/diagrams/templates/{template}',
+      'テンプレートの記入欄と初期値を確認する。fields の key を作成時の values に使う',
+      {
+        cli: 'diagram template',
+        tool: 'tasklog_get_diagram_template',
+        params: { template: reqStr('テンプレートID。例 okr、flow、kpt') },
+      }
+    ),
+    post('diagram.compose', '/api/diagrams/compose', 'テンプレートまたは独自ページから編集可能な図を作成する。保存先を1つ指定する', {
+      cli: 'diagram create',
+      tool: 'tasklog_create_diagram',
+      body: {
+        title: reqStr('図の名前'),
+        project_id: int('保存先のプロジェクトID'),
+        space_id: str('保存先の共有スペースID'),
+        personal: bool('個人の図として保存'),
+        template_id: str('検索で取得したテンプレートID。page といずれか一方'),
+        values: templateValues,
+        page: diagramPage,
+      },
+    }),
+    get('diagram.content', DIAGRAM + '/content', '編集権限のある図のページ・図形・文字と更新用の版情報を読む。共同編集では確定版のみ', {
+      cli: 'diagram content',
+      tool: 'tasklog_get_diagram_content',
+      params: DIAGRAM_PARAMS,
+      query: {
+        page_id: str('対象ページID。省略時は先頭'),
+        offset: int('図形の開始位置。続きは next_offset'),
+        limit: int('件数上限。既定 30、最大 100'),
+      },
+    }),
+    post(
+      'diagram.update',
+      DIAGRAM + '/content',
+      '単独編集の図の名前・文字を変更、またはページを追加する。先に get_diagram_content で最新版を確認する',
+      {
+        cli: 'diagram update',
+        tool: 'tasklog_update_diagram',
+        params: DIAGRAM_PARAMS,
+        body: {
+          base_rev: reqInt('取得した head'),
+          epoch: reqInt('取得した epoch'),
+          expected_updated_at: reqStr('取得した updated_at'),
+          title: str('新しい図の名前'),
+          changes: obj('図形ID と新しい文字の組。例 {"e_start":"受付"}'),
+          append_template: str('末尾に追加するテンプレートID。page とは併用不可'),
+          values: templateValues,
+          page: diagramPage,
+        },
+      }
+    ),
+    get('diagram.list', '/api/diagrams', '自分に見える図を一覧する', {
+      cli: 'diagram list',
+      tool: 'tasklog_list_diagrams',
+      query: {
+        q: str('検索語'),
+        owner_id: str('所有者ID、または me'),
+        project_id: int('プロジェクトID'),
+        archived: str('アーカイブ済みだけ表示する場合は 1'),
+        space_id: str('共有先のID'),
+        format: str('形式', { enum: ['scene', 'drawio', 'mermaid'] }),
+        cursor: str('続きのカーソル'),
+        limit: int('件数上限'),
+      },
+      list: ls('items', 'id', 'title', 'format', 'head'),
+    }),
+    get('diagram.get', DIAGRAM, '図と確定版の情報を見る', {
+      cli: 'diagram get',
+      tool: 'tasklog_get_diagram',
+      params: DIAGRAM_PARAMS,
+      query: { rev: int('版番号。省略すると最新版'), archived: int('1 は所有者向けのアーカイブ確認') },
+    }),
+    get('diagram.revisions', DIAGRAM + '/revisions', '図の版履歴を取得する', {
+      cli: 'diagram revisions',
+      tool: 'tasklog_diagram_revisions',
+      params: DIAGRAM_PARAMS,
+      query: { before: int('指定版より前'), limit: int('件数上限') },
+      list: ls('items', 'rev', 'purpose', 'created_at'),
+    }),
+    get('diagram.issues', DIAGRAM + '/issues', '図に関連する課題と進捗を見る', {
+      cli: 'diagram issues',
+      tool: 'tasklog_diagram_issues',
+      params: DIAGRAM_PARAMS,
+      query: { anchor_id: str('図の対象ID'), status_id: int('状態ID'), assignee_id: int('担当者ID'), cursor: str('続きのカーソル') },
+      list: ls('items', 'issue_key', 'summary', 'status_name', 'due_date'),
+    }),
+  ]),
+
   section('auth', '認証・アカウント', 'ログイン、ユーザー登録、自分のアカウントと API キー。', [
     post('auth.login', `${AUTH}/login`, 'メールアドレス（またはユーザーID）とパスワードでログインする', {
       description: 'セッション Cookie を発行し、ユーザー情報と API キーを返す。',
@@ -866,7 +1192,11 @@ const SECTIONS = [
     }),
     patch('comments.update', `${ISS}/comments/{comment}`, 'コメントを編集する', {
       params: P_COMMENT,
-      body: { content: reqStr('コメント本文（Markdown）', { arg: 'body' }) },
+      description: '本文の編集または社内メモへの変更。社内メモを公開には戻せない。',
+      body: {
+        content: str('コメント本文（Markdown）。省略時は本文を維持', { arg: 'body' }),
+        is_internal: bool('true で社内メモに変更（投稿者または管理者のみ。ゲスト不可）'),
+      },
       tool: 'update_comment',
     }),
     del('comments.delete', `${ISS}/comments/{comment}`, 'コメントを削除する', { params: P_COMMENT }),
@@ -1224,7 +1554,12 @@ const SECTIONS = [
     }),
   ]),
 
-  section('ai', 'AI アシスタント', 'チャット、課題の要約、文章レビュー。', [
+  section('ai', 'AI アシスタント', 'チャット、課題の要約、文章レビュー、作図。', [
+    post('ai.diagram', '/api/ai/diagram', '入力した説明から編集用の図案を生成する', {
+      access: 'session',
+      description: '図や保存先は作成されません。AIアシスタントと作図ボードの有効化が必要です。',
+      body: { prompt: reqStr('図の説明（2,000文字以内）'), kind: str('auto、flow、mindmap、organization、architecture のいずれか') },
+    }),
     post('ai.chat', '/api/ai/chat', 'AI アシスタントに質問する', {
       body: { message: reqStr('質問'), projectKey: str('文脈にするプロジェクトのキー') },
     }),
@@ -1289,7 +1624,13 @@ const SECTIONS = [
       params: US,
       body: { role: reqStr('権限', { enum: ROLES }) },
     }),
-    del('org.deleteUser', ORG_U, 'ユーザーを削除する', { access: 'admin', params: US }),
+    del('org.deleteUser', ORG_U, 'ユーザーを削除する', {
+      access: 'admin',
+      params: US,
+      query: {
+        transfer_diagrams_to: int('図も引き継ぐことを確認した場合のみ、操作中の管理者本人のIDを指定する。個人図は独立したチームに移る'),
+      },
+    }),
     post('org.inviteUser', `${ORG_U}/invite`, '招待待ちユーザーへ新しい招待リンクを発行する', { access: 'admin', params: US }),
     del('org.resetUserMfa', `${ORG_U}/mfa`, '対象ユーザーの2段階認証を管理者権限でリセットする', { access: 'admin', params: US }),
     get('scim.listUsers', SCIM, 'SCIM 2.0: ユーザーの一覧を取得する', { description: SCIM_DESC, access: 'token' }),

@@ -1,5 +1,8 @@
 import { defineConfig } from 'void/config';
+import { defaultWorkersAiModel } from './spec/workers-ai.ts';
 
+// The SQLite class belongs to a separate private Worker. A default build has no room resources.
+const roomWorker = process.env.TASKLOG_DIAGRAM_ROOM_WORKER;
 export default defineConfig({
   inference: {
     bindings: { db: true, storage: true, ai: true },
@@ -15,6 +18,9 @@ export default defineConfig({
       ],
       '/': ['Cache-Control: no-cache'],
       '/index.html': ['Cache-Control: no-cache'],
+      '/drawio-editor.js': ['Cache-Control: no-cache'],
+      '/drawio-editor.css': ['Cache-Control: no-cache'],
+      '/api/diagrams/*/drawio-editor': ['Referrer-Policy: same-origin'],
       // The CLI sign-in page carries the one-time code in its URL: keep the path/query out of Referer headers, caches and search indexes without tainting same-origin POST Origin.
       '/connect': ['Referrer-Policy: strict-origin', 'Cache-Control: no-store', 'X-Robots-Tag: noindex'],
       '/cli-auth': ['Referrer-Policy: strict-origin', 'Cache-Control: no-store', 'X-Robots-Tag: noindex'],
@@ -26,11 +32,16 @@ export default defineConfig({
     compatibility_date: '2026-03-27',
     compatibility_flags: ['nodejs_compat'],
     vars: {
-      WORKERS_AI_MODEL: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      WORKERS_AI_MODEL: defaultWorkersAiModel,
     },
   },
   cloudflare: {
     name: 'tasklog',
+    ...(roomWorker
+      ? {
+          durable_objects: { bindings: [{ name: 'DIAGRAM_ROOMS', class_name: 'DiagramRoom', script_name: roomWorker }] },
+        }
+      : {}),
     // To deploy onto a D1 database and an R2 bucket you made yourself, bind them here.
     // Without these, `void deploy` provisions new ones.
     // d1_databases: [

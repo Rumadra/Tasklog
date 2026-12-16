@@ -8,6 +8,7 @@ import { UsageError } from '../../spec/client.ts';
 import { dig, isRecord } from '../../spec/values.ts';
 import { VERSION } from '../../spec/version.ts';
 import { flagOn, flagValue, parseArgs } from './args.ts';
+import { existingDiagramRoom } from '../../spec/diagrams/room-binding.ts';
 import { configPath } from './config.ts';
 import type { Io, Ran } from './io.ts';
 import { tables as TABLES } from './update-queries.ts';
@@ -94,6 +95,7 @@ interface Live {
 }
 
 interface Resources {
+  roomWorker?: string;
   databaseId: string;
   bucketName: string;
   jurisdiction: string | undefined;
@@ -202,6 +204,11 @@ function fetchLive(job: Job, strict = false): Live | null {
 function configFor({ name, server, shipped }: Job, resources: Resources | null): Record<string, unknown> {
   return {
     ...shipped,
+    ...(resources?.roomWorker
+      ? {
+          durable_objects: { bindings: [{ name: 'DIAGRAM_ROOMS', class_name: 'DiagramRoom', script_name: resources.roomWorker }] },
+        }
+      : {}),
     name,
     // A build made beside Void's lock file names the account of whoever built it.
     account_id: undefined,
@@ -238,12 +245,18 @@ function resourcesOf({ name }: Job, { bindings }: Live): Resources {
       `Worker「${name}」は Tasklog のものではないようです（D1 の DB と R2 の STORAGE がそろっていません）。--name で別の名前を指定してください`
     );
   }
-  return { databaseId: database.database_id, bucketName: storage.bucket_name, jurisdiction: storage.jurisdiction || undefined };
+  return {
+    databaseId: database.database_id,
+    bucketName: storage.bucket_name,
+    jurisdiction: storage.jurisdiction || undefined,
+    roomWorker: existingDiagramRoom(bindings, name)?.script_name,
+  };
 }
 
 /** A name the deploy binds stays only as the same kind of thing: a secret of that name would be replaced. */
-function refuseLostBindings(job: Job, { bindings }: Live): void {
-  const ours = boundBy(configFor(job, null));
+function refuseLostBindings(job: Job, { bindings }: Live, resources: Resources): void {
+  const ours = boundBy(configFor(job, resources));
+  if (resources.roomWorker) ours.set('DIAGRAM_ROOMS', 'durable_object_namespace');
   const stays = ({ name, type }: Binding) => (ours.has(name) ? ours.get(name) === type : KEPT_TYPES.includes(type));
   const voids = ({ name, type }: Binding) => name === '__VOID_VERSION_METADATA' && type === 'version_metadata';
   const lost = bindings.filter((binding) => !stays(binding) && !voids(binding)).map((binding) => binding.name);
@@ -296,7 +309,7 @@ function survey(job: Job, strict = false): Seen {
     return { resources: null, plan: 'install' };
   }
   const resources = resourcesOf(job, live);
-  refuseLostBindings(job, live);
+  refuseLostBindings(job, live, resources);
   if (strict) {
     const vars = job.shipped.vars;
     if (

@@ -1,3 +1,4 @@
+import { refreshDiagramMentions } from '#server/diagrams/mentions.ts';
 import { and, count, desc, eq, getTableColumns, inArray, ne, notInArray, sql } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import type { CloudContext } from 'void';
@@ -94,6 +95,7 @@ export const GET = defineHandler(async (c) => {
     .onConflictDoUpdate({
       target: [recentlyViewed.user_id, recentlyViewed.target_type, recentlyViewed.target_id],
       set: { viewed_at: sql`excluded.viewed_at` },
+      setWhere: sql`${recentlyViewed.viewed_at} <> excluded.viewed_at`,
     });
   const [[info], revs, attachments] = await db.batch([
     metadata,
@@ -237,6 +239,8 @@ export const PATCH = defineHandler(async (c) => {
     updatedAt: now,
     isInternal: updated.is_internal ? 1 : 0,
   });
+  if (body.content !== undefined)
+    await refreshDiagramMentions(env, 'wiki', updated.id, user.id, new URL(request.url).origin, updated.content ?? '');
   return json({ wiki: { ...updated, tags: nextTags } });
 });
 

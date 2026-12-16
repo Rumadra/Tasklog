@@ -3,6 +3,7 @@ export interface ImeKeyboardEventLike {
   readonly isComposing?: boolean;
   readonly keyCode?: number;
   readonly key?: string;
+  readonly code?: string;
   readonly target?: EventTarget | null;
   readonly currentTarget?: EventTarget | null;
   preventDefault?: () => void;
@@ -114,7 +115,10 @@ export function attachImeGuard(el: EventTarget): () => void {
     const st = states.get(target);
 
     if (ke.isComposing || ke.keyCode === 229 || st?.composing) {
-      if (st && (ke.key === 'Enter' || ke.key === 'Process' || ke.keyCode === 229)) {
+      // Android soft keyboards can hide both identifiers on confirmation. Preserve the
+      // immediate next Enter there while still guarding ordinary IME keys such as KeyN.
+      const unidentified = ke.keyCode === 229 && ke.key === 'Unidentified' && !ke.code;
+      if (st && (unidentified || ke.key === 'Enter' || ke.code === 'Enter' || ke.code === 'NumpadEnter')) {
         st.sawComposingEnter = true;
       }
       if (!ke.isComposing && ke.keyCode === 229 && ke.key === 'Enter' && isFormInputTarget(ke.target)) {

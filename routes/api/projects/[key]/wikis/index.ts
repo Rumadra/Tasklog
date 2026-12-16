@@ -1,3 +1,4 @@
+import { refreshDiagramMentions } from '#server/diagrams/mentions.ts';
 import { and, eq } from 'drizzle-orm';
 import { defineHandler } from 'void';
 import { apiContext } from '#server/context.ts';
@@ -167,6 +168,7 @@ export const POST = defineHandler(async (c) => {
     });
   }
 
+  await refreshDiagramMentions(env, 'wiki', wikiId, user.id, new URL(request.url).origin, String(body.content || ''));
   return json({ wiki: { ...created, tags } }, 201);
 });
 

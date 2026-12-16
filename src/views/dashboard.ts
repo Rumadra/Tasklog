@@ -1,3 +1,5 @@
+import { mountPersonalWork } from './personal-work.ts';
+import { commentSnippet } from './comment-snippet.ts';
 import {
   api,
   state,
@@ -81,7 +83,7 @@ export function renderActivityList(activities: ApiData[] | null | undefined, new
           if (Array.isArray(c.change_log) && c.change_log.length > 0) {
             snippetParts.push(`[ ${c.change_log.map((ch: ApiData) => `${ch.label}: ${ch.new}`).join(' / ')} ]`);
           }
-          if (c.comment) snippetParts.push(c.comment);
+          if (c.comment) snippetParts.push(commentSnippet(String(c.comment)));
           const snippetHtml = snippetParts.length ? `<div class="activity-snippet">${esc(snippetParts.join('\n'))}</div>` : '';
 
           return `
@@ -218,6 +220,7 @@ export async function renderDashboard(container: HTMLElement) {
   let mySearchOpen = false;
   let mySearchQ = '';
   const newSince = startFeedVisit('dashboard');
+  let work: HTMLElement | undefined;
   let data: ApiData;
 
   function renderProjects() {
@@ -363,6 +366,7 @@ export async function renderDashboard(container: HTMLElement) {
 
       <div class="dashboard-grid">
         <div class="flex" style="flex-direction:column;gap:22px;">
+          <section id="personal-work" aria-label="自分の仕事"></section>
           <!-- Projects Section -->
           <section>
             <div class="bl-section-head">
@@ -434,6 +438,12 @@ export async function renderDashboard(container: HTMLElement) {
         </section>
       </div>
     `;
+    const slot = container.querySelector<HTMLElement>('#personal-work')!;
+    if (work) slot.replaceWith(work);
+    else {
+      work = slot;
+      mountPersonalWork(work);
+    }
     renderProjects();
     renderMyIssues();
     // A filter rebuilt while being typed in gets its focus and selection back, or the next keys would run page shortcuts ("p").

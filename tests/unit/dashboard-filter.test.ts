@@ -17,7 +17,10 @@ async function openDashboard() {
   const { window } = new JSDOM('<main></main>');
   Object.assign(globalThis, { window, document: window.document, localStorage: { getItem: () => null, setItem() {} } });
   const waiting: (() => void)[] = [];
-  globalThis.fetch = (() => new Promise((resolve) => waiting.push(() => resolve(Response.json(DATA))))) as unknown as typeof fetch;
+  globalThis.fetch = ((path: string) =>
+    path === '/api/dashboard/work'
+      ? Promise.resolve(Response.json({ issues: [] }))
+      : new Promise((resolve) => waiting.push(() => resolve(Response.json(DATA))))) as unknown as typeof fetch;
   const land = async () => (waiting.shift()!(), await tick());
   const main = window.document.querySelector('main')!;
   (await import(dashboardModulePath)).renderDashboard(main);
@@ -78,4 +81,13 @@ describe('the dashboard filters', () => {
     assert.equal(field('proj').closest('[hidden]'), null);
     assert.equal(field('proj').value, '');
   });
+});
+
+it('keeps diagram labels as text in the activity feed without expanding their URLs or loading previews', async () => {
+  const { renderActivityList } = await import(dashboardModulePath);
+  const comment = '[アプリ <構成>](/diagrams/d_flow?view=embed)\n\n[資料](/documents/doc_a)';
+  const html = renderActivityList([{ type: 3, created_at: '2026-03-15 12:00:00', content: { comment } }]);
+  assert.match(html, /図「アプリ &lt;構成&gt;」/);
+  assert.ok(html.includes('[資料](/documents/doc_a)'));
+  assert.ok(!html.includes('/diagrams/d_flow'));
 });

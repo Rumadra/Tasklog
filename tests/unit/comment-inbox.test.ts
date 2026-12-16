@@ -261,3 +261,184 @@ it('previews a reaction, undoes a swipe and retries a private reply without post
     window.close();
   }
 });
+
+async function withGlobalInbox(
+  send: (path: string, init: RequestInit) => Promise<Response>,
+  run: (window: JSDOM['window'], open: (mode: 'list' | 'cards') => Promise<void>) => Promise<void>
+) {
+  const { window } = new JSDOM(
+    '<main class="app-shell"><div class="notification-switch"><button id="nav-notif-btn"></button><button id="nav-card-btn"></button></div></main>'
+  );
+  const { document, HTMLDialogElement } = window;
+  Object.assign(window, { matchMedia: () => ({ matches: true }) });
+  HTMLDialogElement.prototype.show = function () {
+    this.open = true;
+  };
+  const globals = { window, document, HTMLDialogElement, fetch: send };
+  const saved = Object.keys(globals).map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const);
+  const sanitize = Object.getOwnPropertyDescriptor(DOMPurify, 'sanitize');
+  const { state } = await import(apiPath);
+  const previous = state.unreadNotifications;
+  try {
+    await import(markdownPath);
+    Object.assign(globalThis, globals);
+    Object.defineProperty(DOMPurify, 'sanitize', Object.getOwnPropertyDescriptor(DOMPurify(window), 'sanitize')!);
+    const { toggleGlobalInbox } = await import(viewPath);
+    const open = async (mode: string) => {
+      toggleGlobalInbox(mode, () => {});
+      await tick();
+    };
+    await run(window, open);
+  } finally {
+    state.unreadNotifications = previous;
+    for (const [name, descriptor] of saved) {
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else Reflect.deleteProperty(globalThis, name);
+    }
+    if (sanitize) Object.defineProperty(DOMPurify, 'sanitize', sanitize);
+    else Reflect.deleteProperty(DOMPurify, 'sanitize');
+    window.close();
+  }
+}
+
+it('shows non-comment notices in both views and pins privately with one versioned write', async () => {
+  const row = { ...card(3), comment_id: null, content: null, reason: 'assign', pinned: 0, completed: 0, work_version: 0 };
+  const writes: unknown[] = [];
+  const send = async (path: string, { method, body }: RequestInit) => {
+    if (method === 'POST') {
+      assert.ok(typeof body === 'string');
+      const input = JSON.parse(body);
+      writes.push({ path, input });
+      row.is_read = Number(input.is_read);
+      row.read_version++;
+      row.work_version++;
+      row.pinned = Number(input.pinned);
+      return Response.json({ read_version: row.read_version, work_version: row.work_version });
+    }
+    const count = 1 - row.is_read;
+    return Response.json({
+      unreadCount: count,
+      unreadNotifications: count,
+      attentionCount: 0,
+      notifications: count ? [row] : [],
+      nextBefore: null,
+    });
+  };
+  await withGlobalInbox(send, async (window, open) => {
+    const { state } = await import(apiPath);
+    const { document } = window;
+    await open('list');
+    assert.match(document.querySelector('.inbox-item')!.textContent, /担当者に追加/);
+    assert.equal(document.querySelector('[data-answer]'), null);
+    await open('cards');
+    assert.ok(document.querySelector('.inbox-response-row')!.hidden);
+    const key = async (key: string) => {
+      document.querySelector('dialog')!.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+      await tick();
+    };
+    await key('ArrowLeft');
+    assert.equal(writes.length, 0);
+    document.querySelector('.inbox-back')!.click();
+    await tick();
+    await key('ArrowUp');
+    assert.equal(state.unreadNotifications, 0);
+    assert.equal(document.querySelector('.inbox-show-work')!.textContent, '仕事を見る');
+    await key('z');
+    assert.equal(state.unreadNotifications, 1);
+    assert.deepEqual(writes, [
+      {
+        path: '/api/notifications/3/state',
+        input: { if_read_version: 0, is_read: true, if_work_version: 0, pinned: true, completed: false },
+      },
+      {
+        path: '/api/notifications/3/state',
+        input: { if_read_version: 1, is_read: false, if_work_version: 1, pinned: false, completed: false },
+      },
+    ]);
+    await open('list');
+    const link = document.querySelector('a[data-open]')!;
+    link.addEventListener('click', (event: Event) => event.preventDefault());
+    link.dispatchEvent(new window.MouseEvent('click', { ctrlKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    assert.equal(state.unreadNotifications, 0);
+    assert.equal(document.querySelector('.inbox-item.unread'), null);
+    assert.equal(writes.length, 3);
+  });
+});
+
+it('defers dashboard changes through a pending load and an open reply without replacing draft text', async () => {
+  const row = { ...card(4), pinned: 0, completed: 0, work_version: 0 };
+  const writes: { if_work_version: number }[] = [];
+  let pages = 0;
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const send = async (path: string, { method, body }: RequestInit) => {
+    if (method === 'POST') {
+      assert.ok(typeof body === 'string');
+      writes.push(JSON.parse(body));
+      return Response.json({ read_version: 1, work_version: row.work_version + 1 });
+    }
+    const result = Response.json({ unreadCount: 1, attentionCount: 1, unreadNotifications: 1, notifications: [row], nextBefore: null });
+    if (!path.includes('limit=0') && ++pages === 1) await pending;
+    return result;
+  };
+  await withGlobalInbox(send, async (window, open) => {
+    const $ = (selector: string) => window.document.querySelector(selector)!;
+    const change = (pinned: number) => {
+      row.pinned = pinned;
+      row.work_version++;
+      $('dialog').dispatchEvent(new window.CustomEvent('workchanged', { detail: row.issue_id }));
+    };
+    await open('cards');
+    change(1);
+    release();
+    await tick();
+    assert.equal(pages, 2);
+    assert.match($('[data-pin]').textContent, /ピン済み/);
+    $('[data-reply]').click();
+    $('#inbox-text').value = '入力中の返信';
+    change(0);
+    assert.equal(pages, 2);
+    assert.equal($('#inbox-text').value, '入力中の返信');
+    assert.equal($('.inbox-reply').hidden, false);
+    $('[data-cancel]').click();
+    await tick();
+    assert.equal(pages, 3);
+    assert.match($('[data-pin]').textContent, /ピン留め/);
+    $('[data-pin]').click();
+    await tick();
+    assert.equal(writes[0].if_work_version, 2);
+  });
+});
+
+it('keeps a filtered bulk read off the unscoped route even when the server does not support it', async () => {
+  const requests: string[] = [];
+  const send = async (path: string, { method }: RequestInit) => {
+    if (method === 'POST') {
+      requests.push(path);
+      return Response.json({ error: '未対応' }, { status: 404 });
+    }
+    const content = '見てください。\n\n[構成図](/diagrams/d_flow?view=embed&anchor=a_page&rev=3)';
+    return Response.json({
+      unreadCount: 1,
+      attentionCount: 1,
+      unreadNotifications: 1,
+      notifications: [{ ...card(2), content }],
+      nextBefore: null,
+    });
+  };
+  await withGlobalInbox(send, async (window, open) => {
+    const $ = (selector: string) => window.document.querySelector(selector)!;
+    await open('list');
+    assert.equal($('.inbox-item p').textContent, '見てください。\n\n図「構成図」');
+    $('[data-filter="attention"]').click();
+    await tick();
+    $('.inbox-read-all').click();
+    await tick();
+    assert.deepEqual(requests, ['/api/notifications/read-filtered?filter=attention']);
+    assert.equal($('.inbox-error').hidden, false);
+    assert.ok($('.inbox-item.unread'));
+  });
+});

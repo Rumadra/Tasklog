@@ -39,20 +39,39 @@ export default defineConfig({
     name: 'tasklog',
     ...(roomWorker
       ? {
-          durable_objects: { bindings: [{ name: 'DIAGRAM_ROOMS', class_name: 'DiagramRoom', script_name: roomWorker }] },
+          durable_objects: {
+            bindings: [
+              {
+                name: 'DIAGRAM_ROOMS',
+                class_name: 'DiagramRoom',
+                script_name: roomWorker,
+              },
+            ],
+          },
         }
       : {}),
-    // To deploy onto a D1 database and an R2 bucket you made yourself, bind them here.
-    // Without these, `void deploy` provisions new ones.
-    // d1_databases: [
-    //   { binding: 'DB', database_name: 'tasklog-db', database_id: '<your D1 database id>', migrations_dir: 'db/migrations' },
-    // ],
-    // r2_buckets: [{ binding: 'STORAGE', bucket_name: 'tasklog-storage' }],
-    //
+
+    // D1 Database
+    d1_databases: [
+      {
+        binding: 'DB',
+        database_name: 'tasklog-db',
+        database_id: 'ea2f3884-b5c9-4392-aa9b-c1294ea35a81',
+        migrations_dir: 'db/migrations',
+      },
+    ],
+
+    // R2 Bucket
+    r2_buckets: [
+      {
+        binding: 'STORAGE',
+        bucket_name: 'tasklog-storage',
+      },
+    ],
+
     // Optional: native Cloudflare AI Search (RAG).
     // ai_search: [{ binding: 'AI_SEARCH', instance_name: 'tasklog-search' }],
   },
-  // Outgoing mail on your own Cloudflare account: a sender on a zone or mail subdomain you own. `void deploy`
-  // then sets up Cloudflare Email and binds it. Without it the app deploys and reports mail as not configured.
+
   // email: { from: 'Tasklog <noreply@mail.example.com>' },
 });

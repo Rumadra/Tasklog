@@ -35,8 +35,20 @@ export default defineConfig({
       WORKERS_AI_MODEL: defaultWorkersAiModel,
     },
   },
-  cloudflare: {
+    cloudflare: {
     name: 'tasklog',
+
+    // Workers標準URL（動作確認用）
+    workers_dev: true,
+
+    // Custom Domain
+    routes: [
+      {
+        pattern: 'task2022.leadf.co.jp',
+        custom_domain: true,
+      },
+    ],
+
     ...(roomWorker
       ? {
           durable_objects: {
